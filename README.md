@@ -6,7 +6,7 @@ addons work is in the hub's [docs/addons.md](https://github.com/chillpert/ue-dev
 
 | Addon | What it does |
 |---|---|
-| [git](addons/git) | Commit, push, update, switch branches and stash changes without another Git program. |
+| [git](addons/git) | Commit, push, update, switch branches, stash changes, lock and unlock files and work with GitHub pull requests without another Git program. |
 
 Addons are fully trusted: an addon's page runs inside the hub and its helper runs as a normal
 program with your permissions. Only install addons from people you trust.

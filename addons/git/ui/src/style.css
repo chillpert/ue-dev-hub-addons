@@ -448,3 +448,1109 @@
   background: var(--surface-2);
   white-space: pre-wrap;
 }
+
+/* ---------- Pull requests ---------- */
+
+.pr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.pr-actions:empty {
+  display: none;
+}
+.pr-body {
+  padding: 12px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pr-lines {
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.pr-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.pr-line + .pr-line {
+  border-top: 1px solid var(--border-soft);
+}
+.pr-line:hover {
+  background: #181d26;
+}
+.pr-line.static {
+  cursor: default;
+}
+.pr-line.static:hover {
+  background: none;
+}
+.pr-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  margin: 0;
+}
+.dot.pending {
+  background: var(--warn);
+}
+
+/* A checkbox with room around it: the whole strip at the row's left edge ticks it. */
+.tick {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  margin: -8px -6px -8px -14px;
+  padding: 0 10px 0 14px;
+  cursor: pointer;
+}
+.pane-head .tick {
+  margin: -10px -6px -10px -14px;
+}
+.tick:has(input:disabled) {
+  cursor: default;
+}
+.tick:hover input:not(:disabled) {
+  outline: 2px solid var(--accent-soft);
+  outline-offset: 2px;
+}
+
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--faint);
+}
+.search-row input.search {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+}
+.list-more {
+  display: flex;
+  justify-content: center;
+  padding: 14px;
+}
+
+/* Dragging unpushed commits into another order. */
+.grip {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  margin: -10px -4px -10px -10px;
+  padding: 0 4px 0 10px;
+  color: var(--faint);
+  cursor: grab;
+  touch-action: none;
+}
+.grip.off {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+.sorting .hist-row {
+  transition: transform 120ms ease;
+}
+.sorting .hist-row.dragging {
+  transition: none;
+  position: relative;
+  z-index: 1;
+  background: var(--accent-soft);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
+  cursor: grabbing;
+}
+.sorting .hist-row.dragging .grip {
+  cursor: grabbing;
+}
+
+/* Quick switches never flash a spinner: the last view stays until the next one is there, and
+   only dims, with a spinner, when that takes a moment. */
+.late {
+  display: inline-flex;
+  opacity: 0;
+  animation: show-late 1ms 200ms forwards;
+}
+@keyframes show-late {
+  to {
+    opacity: 1;
+  }
+}
+.stale-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.stale-wrap > .stale {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  animation: dim-late 1ms 200ms forwards;
+}
+.stale-wrap > .late {
+  position: absolute;
+  top: 40%;
+  left: 50%;
+  margin-left: -7px;
+}
+@keyframes dim-late {
+  to {
+    opacity: 0.45;
+  }
+}
+
+/* A banner about many files: one line until opened, then a list that scrolls on its own. */
+.file-list-banner {
+  display: block;
+  padding: 8px 12px;
+  flex-shrink: 0;
+}
+.file-list-banner > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.file-list-banner > summary::-webkit-details-marker {
+  display: none;
+}
+.file-list-banner .chev {
+  transition: transform 120ms ease;
+}
+.file-list-banner[open] .chev {
+  transform: rotate(180deg);
+}
+.file-list-banner > p {
+  margin: 6px 0;
+}
+.banner-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.banner-files li {
+  display: flex;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+
+/* Changing the history. */
+.pick-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border-soft);
+  flex-wrap: wrap;
+}
+.base-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  background: var(--sunken);
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--faint);
+  font-size: 12.5px;
+}
+.hist-row.locked .col > .ellipsis:first-child {
+  color: var(--text-2);
+}
+.lock-mark {
+  display: flex;
+  color: var(--faint);
+}
+.lock-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.pane .commit-actions {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  flex-wrap: wrap;
+  align-items: center;
+}
+.banner.info {
+  background: #16213a;
+  border-color: #2c4170;
+  color: #c9d7ff;
+}
+.banner.ok {
+  background: var(--ok-pill);
+  border-color: var(--ok-bg);
+  color: var(--ok-pill-text);
+}
+.undo-bar {
+  align-items: center;
+  padding: 8px 12px;
+}
+.restore-list {
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.restore-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  color: var(--faint);
+}
+.restore-row .ellipsis {
+  color: var(--text);
+}
+
+/* The Changes tab as folders: compact rows, every checkbox in one column at the left, and
+   folders on a darker band. */
+.segmented.small-seg .seg {
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding-right: 14px;
+  border-bottom: 1px solid var(--border-soft);
+  cursor: pointer;
+  font-size: 13px;
+}
+.tree-row:hover {
+  background: #181d26;
+}
+.tree-row.dir {
+  background: var(--sunken);
+}
+.tree-row.dir:hover {
+  background: #151920;
+}
+.tree-row.on,
+.tree-row.dir.on {
+  background: var(--accent-soft);
+}
+.tree-row .tick {
+  margin: 0;
+  padding: 0 8px 0 14px;
+}
+.tree-indent {
+  flex-shrink: 0;
+}
+.tree-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-row:not(.dir) .tree-name {
+  flex: 1;
+}
+.tree-row.dir .tree-name {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-2);
+}
+.tree-count {
+  flex: 1;
+  font-size: 11.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.tree-row .st {
+  transform: scale(0.9);
+}
+.tree-row .row-actions .icon-btn {
+  height: 24px;
+  width: 24px;
+}
+.tree-row:hover .row-actions,
+.tree-row.on .row-actions {
+  opacity: 1;
+}
+.tree-chev {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  transform: rotate(-90deg);
+  transition: transform 120ms ease;
+}
+button.tree-chev {
+  cursor: pointer;
+  border-radius: 4px;
+}
+button.tree-chev:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+.tree-chev.open {
+  transform: none;
+}
+span.tree-chev {
+  visibility: hidden;
+}
+.folder-icon {
+  display: flex;
+  color: var(--faint);
+  flex-shrink: 0;
+}
+.folder-files {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border-soft);
+  margin-top: 4px;
+}
+.folder-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 2px;
+  border-bottom: 1px solid var(--border-soft);
+  cursor: pointer;
+  font-size: 13px;
+}
+.folder-file:hover {
+  background: #181d26;
+}
+
+/* Covers the Git page while a step changes the repository. */
+.git-busy {
+  inset: 0;
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 10, 14, 0.62);
+  backdrop-filter: blur(1px);
+  cursor: progress;
+  animation: git-busy-in 120ms ease-out;
+}
+/* Faded in already: put back into a repainted page, it doesn't fade in again. */
+.git-busy.shown {
+  animation: none;
+}
+@keyframes git-busy-in {
+  from {
+    opacity: 0;
+  }
+}
+.git-busy-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  min-width: 260px;
+  padding: 24px 28px;
+  text-align: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
+}
+.git-busy-card strong {
+  font-size: 15px;
+  margin-top: 6px;
+}
+.git-busy-card p {
+  margin: 0;
+}
+.git-busy-line {
+  max-width: 100%;
+}
+.git-busy-card .faint {
+  color: var(--faint);
+  margin-top: 6px;
+}
+.spinner.big {
+  width: 34px;
+  height: 34px;
+  border-width: 3px;
+}
+
+/* When the page fits the window, only the lists give up space: banners, the step's output line
+   and the tabs keep their full height instead of being squeezed to a sliver. */
+.main.git-main > *:not(.git-split):not(.git-busy) {
+  flex-shrink: 0;
+}
+
+/* The note above a base-branch commit's files, with room on both sides. */
+.pane .lock-note {
+  padding: 10px 14px;
+}
+
+/* A file without a text diff: one row about it, then its recent commits. */
+.asset.compact {
+  display: flex;
+  background: none;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+.asset-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--sunken);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  flex-wrap: wrap;
+}
+.asset-strip .asset-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+.asset-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  flex: 1;
+}
+.asset-history h2 {
+  margin: 0;
+  font-size: 14px;
+}
+.asset-history .mini-row {
+  padding: 5px 6px;
+  border-radius: 6px;
+}
+.asset-history .mini-row.here {
+  background: var(--accent-soft);
+}
+.here-tag {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--link);
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  white-space: nowrap;
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+}
+.pad-s {
+  padding: 8px 0;
+}
+
+.mini-row.clickable {
+  cursor: pointer;
+}
+.mini-row.clickable:hover {
+  background: #181d26;
+}
+.detached-banner {
+  align-items: center;
+}
+
+/* Pull request details: numbers up top, then checks and reviews side by side, then the text. */
+.pr-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.pr-status {
+  margin: 0;
+}
+.branch-name {
+  color: var(--text-2);
+}
+.pr-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--border-soft);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.pr-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  background: var(--surface);
+}
+.pr-stat strong {
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.pr-stat > span {
+  font-size: 12px;
+  color: var(--faint);
+}
+.pr-stat .plus {
+  color: var(--ok-pill-text);
+}
+.pr-stat .minus {
+  color: var(--error);
+}
+.pr-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+.pr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.pr-card h3 {
+  margin: 0;
+  font-size: 13.5px;
+}
+.pr-card p {
+  margin: 0;
+}
+.pr-card .pr-text {
+  white-space: pre-line;
+  line-height: 1.55;
+}
+
+.pr-commits {
+  display: flex;
+  flex-direction: column;
+}
+.pr-commit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 6px;
+  border-radius: 6px;
+}
+.pr-commit + .pr-commit {
+  border-top: 1px solid var(--border-soft);
+}
+.pr-commit:hover {
+  background: #181d26;
+}
+.pr-commit-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.pr-commit:hover .pr-commit-actions,
+.pr-commit-actions:focus-within {
+  opacity: 1;
+}
+
+/* Branches and clean up. */
+.branches-card {
+  width: min(760px, 92vw);
+}
+.branches-body {
+  max-height: 62vh;
+  overflow-y: auto;
+}
+.branch-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.branch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  color: var(--faint);
+}
+.branch-row + .branch-row {
+  border-top: 1px solid var(--border-soft);
+}
+.branch-row .mono {
+  color: var(--text);
+}
+.gap-xs {
+  gap: 4px;
+}
+.deleted-branches summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+.option.disabled {
+  opacity: 0.55;
+}
+.hist-row:hover .row-actions,
+.hist-row.on .row-actions {
+  opacity: 1;
+}
+
+.loading-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 2px;
+}
+.branch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.branch-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 2px 0;
+}
+.branch-group-title strong {
+  font-size: 13px;
+}
+
+/* One commit in History: separate boxes in one scrolling column. */
+.c-column {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+.c-card {
+  flex-shrink: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.c-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px 6px;
+}
+.c-title {
+  font-size: 15px;
+}
+.c-indent {
+  padding: 0 16px 0 56px;
+}
+.c-indent:last-child {
+  padding-bottom: 12px;
+}
+.commit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0 10px -8px;
+}
+.lock-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 10px;
+}
+.btn.quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-2);
+}
+.btn.quiet:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+.btn.redtext {
+  background: transparent;
+  border-color: transparent;
+  color: var(--error);
+}
+.btn.redtext:hover:not(:disabled) {
+  background: var(--error-bg);
+}
+.c-msg {
+  position: relative;
+  max-width: 72ch;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+.c-msg.folded {
+  max-height: 4.8em;
+  overflow: hidden;
+}
+.c-msg.folded::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.4em;
+  background: linear-gradient(transparent, var(--surface));
+}
+.link-btn {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.link-btn:hover {
+  color: var(--link-hover);
+}
+.c-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.c-section-head h4,
+.c-sub {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.c-sub {
+  margin: 4px 8px 6px;
+}
+.c-body {
+  padding: 8px 10px;
+}
+.c-file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  min-width: 0;
+}
+.c-file:hover {
+  background: #181d26;
+}
+.c-file.on {
+  background: var(--accent-soft);
+}
+.c-file-name {
+  white-space: nowrap;
+}
+.c-file-dir {
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.c-file-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+.c-diff .diff-wrap {
+  overflow: auto;
+  max-height: none;
+  background: var(--sunken);
+}
+.c-changes {
+  display: flex;
+  flex-direction: column;
+}
+.c-change {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.c-change:hover {
+  background: #181d26;
+}
+.c-change .avatar {
+  width: 20px;
+  height: 20px;
+  font-size: 9px;
+}
+.c-change.here .c-change-subject {
+  color: var(--link);
+}
+.c-here {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.c-change-when {
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--faint);
+}
+.c-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 6px 8px 2px;
+}
+
+/* ---------- Locks ---------- */
+
+.lock.clickable {
+  cursor: pointer;
+}
+.lock.clickable:hover {
+  filter: brightness(1.15);
+}
+.lock.owner {
+  flex-shrink: 0;
+}
+.segmented.small-seg .seg {
+  padding: 4px 10px;
+  font-size: 12.5px;
+}
+.lock-row {
+  gap: 8px;
+  padding: 6px 14px;
+}
+.lock-row.focus:not(.on) {
+  background: var(--sunken);
+}
+.lock-row .age {
+  width: 34px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--faint);
+  flex-shrink: 0;
+}
+.lock-row .age.old {
+  color: var(--warn-pill-text);
+}
+.lock-ico {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--faint);
+}
+.lock-ico.mine {
+  color: var(--link);
+}
+.lock-ico.theirs {
+  color: var(--error);
+}
+.lock-ico.big {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-3);
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+  background: var(--warn-pill);
+  color: var(--warn-pill-text);
+  flex-shrink: 0;
+}
+.tag.ghost {
+  background: var(--surface-3);
+  color: var(--muted);
+}
+.list-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-2);
+}
+.list-head .tick {
+  margin: -6px -6px -6px -14px;
+}
+.people-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.chip.person {
+  cursor: pointer;
+}
+.chip.person.on {
+  background: var(--accent-soft);
+  border-color: var(--link);
+  color: var(--link);
+}
+.pane-foot .bar {
+  width: 40%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.pane-foot .bar > div {
+  height: 100%;
+  background: var(--link);
+  transition: width 0.2s;
+}
+.pad.bulk,
+.locks-split .pad {
+  padding: 14px;
+}
+.col.gap {
+  gap: 12px;
+}
+.col.gap-xs {
+  gap: 4px;
+}
+.bulk-section,
+.req-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.req-card.warn {
+  border-color: var(--error);
+}
+.lock-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.lock-stat {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-soft);
+}
+.lock-stat strong {
+  font-size: 20px;
+}
+.req-card.hint {
+  background: none;
+  border-style: dashed;
+}
+.lock-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+}
+.fact {
+  display: contents;
+}
+.warntext {
+  color: var(--warn-pill-text);
+}
+.redtext {
+  color: var(--error);
+}
+.lk-block {
+  display: block;
+}
+.modal.wide-card {
+  width: min(620px, 92vw);
+}
+.lock-groups,
+.lock-results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--sunken);
+}
+.lock-results {
+  gap: 2px;
+}
+.lock-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+.lock-result .q {
+  width: 14px;
+  text-align: center;
+  font-weight: 700;
+}
+.cmd-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+pre.cmd {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sunken);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+textarea.cmd-input {
+  font-family: var(--mono);
+  font-size: 12px;
+}

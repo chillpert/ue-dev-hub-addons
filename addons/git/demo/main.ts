@@ -1,0 +1,238 @@
+// A stand-in hub for trying the Git addon's Locks tab in a browser. The page is the real addon
+// with the hub's real UI helpers and styles; only the helper is faked: locks live in memory, and
+// each lock or unlock waits about as long as a request to GitHub. Nothing here touches Git or
+// any server.
+import type { Hub } from "ue-dev-hub-addon-api";
+import { confirmDialog, errorText, h, icon, modal, plural, registerIcon, toast } from "../../../../ue-dev-hub/src/ui";
+import { contextMenu } from "../../../../ue-dev-hub/src/menu";
+import "../../../../ue-dev-hub/src/styles.css";
+import activate from "../ui/src/index";
+import { loadLockData } from "../ui/src/locks";
+import fixture from "./fixture.json";
+
+type Lock = { id: string; path: string; owner: string; lockedAt: string };
+
+const ME = fixture.me;
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const S = {
+  locks: fixture.locks as Lock[],
+  files: fixture.files as string[],
+  admin: false,
+  nextId: 9_000_000,
+};
+
+// Some changed files: two of yours, one someone else holds, two nobody locked, and code.
+const mine = S.locks.filter((l) => l.owner === ME);
+const theirs = S.locks.filter((l) => l.owner !== ME);
+const free = S.files.filter((f) => !S.locks.some((l) => l.path === f));
+const changed = [
+  { path: mine[0].path, kind: "M" },
+  { path: mine[1].path, kind: "M" },
+  { path: theirs.find((l) => l.owner === "adamtgarde")?.path ?? theirs[0].path, kind: "M" },
+  { path: free[40], kind: "M" },
+  { path: free[41], kind: "M" },
+  { path: "Source/Marmortal/Private/Gameplay/MarMechanicalDoor.cpp", kind: "M" },
+].map((f) => ({ ...f, origPath: null, staged: false, unstaged: true, binary: f.path.endsWith(".uasset") || f.path.endsWith(".umap"), submodule: false }));
+
+function view(l: Lock) {
+  return { ...l, mine: l.owner === ME };
+}
+
+function overview() {
+  return {
+    root: "C:/Users/you/Repos/Marmortal",
+    branch: "feat/bp-migration",
+    baseBranch: "develop",
+    onBase: false,
+    branches: ["develop", "feat/bp-migration"],
+    onServer: true,
+    ahead: 0,
+    incoming: 0,
+    files: changed,
+    repoBusy: null,
+    editorRunning: false,
+    strategy: "rebase",
+    pushPolicy: "ask",
+    branchPrefixes: ["feat", "fix", "chore", "wip", "junk"],
+    interrupted: null,
+    replacesOnServer: false,
+    landed: 0,
+    detached: null,
+  };
+}
+
+// ---------- The pretend helper ----------
+
+async function lock(paths: string[]) {
+  await wait(250 * Math.ceil(paths.length / 8));
+  return paths.map((p) => {
+    const held = S.locks.find((l) => l.path === p);
+    if (held) return { key: p, ok: false, error: held.owner === ME ? "You already hold this lock." : "Someone locked it a moment ago.", lock: null };
+    const l = { id: String(S.nextId++), path: p, owner: ME, lockedAt: new Date().toISOString() };
+    S.locks.push(l);
+    return { key: p, ok: true, error: null, lock: view(l) };
+  });
+}
+
+async function unlock(ids: string[], force: boolean) {
+  await wait(250 * Math.ceil(ids.length / 8));
+  return ids.map((id) => {
+    const l = S.locks.find((x) => x.id === id);
+    if (!l) return { key: id, ok: true, error: "not found", lock: null };
+    if (l.owner !== ME && !force) return { key: id, ok: false, error: "Someone else holds this lock.", lock: null };
+    if (l.owner !== ME && !S.admin) return { key: id, ok: false, error: "GitHub only lets repository admins unlock other people's locks.", lock: null };
+    if (l.owner === ME && !force && changed.some((c) => c.path === l.path)) return { key: id, ok: false, error: "You have changes to this file that aren't committed yet. Commit or discard them first.", lock: null };
+    S.locks = S.locks.filter((x) => x !== l);
+    return { key: id, ok: true, error: null, lock: null };
+  });
+}
+
+async function call(method: string, p: any): Promise<any> {
+  await wait(60);
+  switch (method) {
+    case "overview":
+      return overview();
+    case "locks":
+      await wait(250);
+      return S.locks.map(view);
+    case "lockableFiles":
+      return S.files;
+    case "lockContext":
+      return { me: ME, admin: S.admin };
+    case "lock":
+      return lock(p.paths);
+    case "unlock":
+      return unlock(p.ids, p.force);
+    case "diff":
+      return { binary: true, text: "", truncated: false };
+    case "stashes":
+      return { stashes: [], total: 0 };
+    case "history":
+      return { commits: [], unpushed: [], more: false, own: [], landed: [] };
+    case "fileHistory":
+    case "branches":
+    case "deletedBranches":
+    case "restorePoints":
+      return [];
+    case "prContext":
+      return { repo: null };
+    case "commitDetails":
+      return { body: "", files: [] };
+  }
+  throw new Error(`The demo doesn't fake '${method}'.`);
+}
+
+// ---------- The stand-in hub ----------
+
+let frame = 0;
+let screen: { render: () => HTMLElement; enter?: () => void } | null = null;
+
+const hubObj = {
+  version: 1,
+  id: "git",
+  call: <T>(method: string, params: Record<string, unknown> = {}) => call(method, params) as Promise<T>,
+  onLog: () => () => {},
+  ui: { h, icon, registerIcon, toast, modal, confirmDialog, errorText, plural, contextMenu },
+  storage: {
+    get: <T>(key: string): T | null => {
+      try {
+        const v = localStorage.getItem(`demo:${key}`);
+        return v === null ? null : (JSON.parse(v) as T);
+      } catch {
+        return null;
+      }
+    },
+    set: (key: string, value: unknown) => {
+      try {
+        localStorage.setItem(`demo:${key}`, JSON.stringify(value));
+      } catch {
+        // Not kept.
+      }
+    },
+  },
+  avatars: { avatar: (name: string) => h("span", { class: "avatar" }, name.slice(0, 1)), loadAvatars: async () => {} },
+  app: {
+    busy: () => false,
+    busyLabel: () => "",
+    rerender: () => {
+      // A timer, not an animation frame: those don't fire while the tab is in the background.
+      if (!frame) frame = window.setTimeout(() => ((frame = 0), render()), 16);
+    },
+    project: () => ({ root: "C:/Users/you/Repos/Marmortal", name: "Marmortal", displayName: "Marmortal", branch: "feat/bp-migration", baseBranch: "develop" }),
+    setBranch: () => {},
+    activePage: () => "git",
+    go: () => {},
+    settings: <T>() => ({}) as T,
+    revealPath: async (path: string) => toast(`(demo) Would show ${path} in Explorer`),
+    openUrl: async () => {},
+    checkUpdates: async () => ({ branch: "feat/bp-migration", defaultBranch: "develop", onDefaultBranch: false, commits: [], myCommits: 0, hasLocalChanges: true, canPush: true, conflictingFiles: [], editorRunning: false, serverHasMore: 0 }),
+  },
+} as unknown as Hub;
+
+function demoBar() {
+  const toggle = (label: string, on: boolean, flip: () => void) =>
+    h("label", { class: "demo-toggle" }, h("input", { type: "checkbox", checked: on, onchange: () => (flip(), loadLockData()) }), label);
+  return h(
+    "aside",
+    { class: "sidebar demo-side" },
+    h("div", { class: "col gap-s" }, h("strong", {}, "UE Dev Hub"), h("span", { class: "muted small" }, "Marmortal")),
+    h("nav", { class: "col gap-2" }, h("button", { class: "nav-item on" }, icon("git", 18), "Git")),
+    h(
+      "div",
+      { class: "demo-panel col gap-s" },
+      h("strong", { class: "small" }, "Demo controls"),
+      h("p", { class: "small muted" }, "Real lockable files and locks from Marmortal, snapshot. Nothing you do here touches Git or the server."),
+      toggle("You're a repo admin", S.admin, () => (S.admin = !S.admin)),
+      h(
+        "button",
+        {
+          class: "btn small",
+          onclick: () => {
+            const l = S.files.find((f) => !S.locks.some((x) => x.path === f) && changed.some((c) => c.path === f));
+            if (!l) return toast("(demo) Nothing left to snatch");
+            S.locks.push({ id: String(S.nextId++), path: l, owner: "RidgeJustice", lockedAt: new Date().toISOString() });
+            toast(`(demo) RidgeJustice locked ${l.split("/").pop()}`);
+          },
+        },
+        "Someone locks a file you changed",
+      ),
+    ),
+  );
+}
+
+function render() {
+  const lists = [...document.querySelectorAll<HTMLElement>("[data-keep-scroll]")].map((e) => [e.dataset.keepScroll!, e.scrollTop] as const);
+  const a = document.activeElement as HTMLElement | null;
+  const key = a && (a.getAttribute("aria-label") ?? a.getAttribute("placeholder") ?? a.getAttribute("name"));
+  const sel = a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement ? [a.selectionStart, a.selectionEnd] : null;
+  let page: HTMLElement;
+  try {
+    page = screen!.render();
+  } catch (e) {
+    console.error(e);
+    page = h("main", { class: "main" }, h("pre", {}, errorText(e)));
+  }
+  document.getElementById("app")!.replaceChildren(h("div", { class: "shell" }, demoBar(), page));
+  for (const [k, top] of lists) {
+    const el = document.querySelector<HTMLElement>(`[data-keep-scroll="${CSS.escape(k)}"]`);
+    if (el) el.scrollTop = top;
+  }
+  if (key) {
+    const m = [...document.querySelectorAll<HTMLElement>(a!.tagName)].find((e) => (e.getAttribute("aria-label") ?? e.getAttribute("placeholder") ?? e.getAttribute("name")) === key);
+    if (m && !document.querySelector(".backdrop")) {
+      m.focus();
+      if (sel && (m instanceof HTMLInputElement || m instanceof HTMLTextAreaElement)) m.setSelectionRange(sel[0], sel[1]);
+    }
+  }
+}
+
+const ret = activate(hubObj) as { pages: Record<string, { render: () => HTMLElement; enter?: () => void }> };
+screen = ret.pages.git;
+render();
+screen.enter?.();
+// Opens on the Locks tab: click it once, the same as a person would.
+const open = setInterval(() => {
+  const tab = [...document.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((b) => b.textContent?.startsWith("Locks"));
+  if (tab) (clearInterval(open), tab.click());
+}, 100);

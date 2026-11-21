@@ -1,0 +1,795 @@
+//! Changing a branch's own history: squash, edit messages, remove, move and undo commits.
+//!
+//! Safety rules, all enforced here and not only in the page:
+//! - Only the branch's own commits change: never one that's on the base branch (here or on the
+//!   server), never on the base branch itself, never across a merge commit.
+//! - Before every step, a restore point saves the branch and the uncommitted changes. They live
+//!   next to the hub's own backups (refs/ue-dev-hub/backups/<branch>/), so the hub's push knows
+//!   the replaced commits were yours and replaces them on the server without taking anyone
+//!   else's work.
+//! - While a step runs, a note on disk says so. If the hub or the computer stops halfway, the
+//!   next look at the repository finds the note and offers to go back.
+//! - A step that Git can't finish cleanly (two commits changing the same lines) is undone at
+//!   once: nothing changes. Steps that move commits around also check that the files end up
+//!   exactly as before.
+//! - Going back keeps your uncommitted changes. If they can't stay as they are, they're put in a
+//!   stash first, so nothing is ever thrown away.
+
+use crate::gitui::{
+    check_hash, current_branch, ensure_editor_closed, ensure_idle, git_dir, is_base, read, read_ok, ref_exists, remote_ref, run, run_ok,
+};
+use crate::hub::{Log, Project, git};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use crate::gitui::base_ref;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+const BACKUPS: &str = "refs/ue-dev-hub/backups";
+/// Restore points kept per branch, like the hub keeps its backups.
+const KEEP: usize = 20;
+/// More commits than this can't be changed from here at once.
+const MAX_COMMITS: usize = 500;
+
+/// Where the hub and this addon keep a branch's backups.
+fn backup_dir(branch: &str) -> String {
+    format!("{BACKUPS}/{}/", branch.replace(['/', '\\'], "-"))
+}
+
+fn hub_dir(project: &Project) -> Result<PathBuf, String> {
+    let dir = git_dir(project)?.join("ue-dev-hub");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't write in the .git folder: {e}"))?;
+    Ok(dir)
+}
+
+// ---------- The branch's own commits ----------
+
+/// The commits of the current branch that aren't on the base branch, newest first, and the
+/// commit they sit on. Errors when they can't be changed from here.
+struct Own {
+    branch: String,
+    commits: Vec<String>,
+    base: String,
+}
+
+fn base_excludes(project: &Project) -> Vec<String> {
+    let base = project.default_branch();
+    let mut out = vec![];
+    for r in [remote_ref(&base), format!("refs/heads/{base}")] {
+        if ref_exists(project, &r) {
+            out.push(format!("^{r}"));
+        }
+    }
+    out
+}
+
+/// Commits of this branch whose changes are on the base branch already, under other hashes:
+/// GitHub's "Rebase and merge" copies every commit of a pull request with a new hash. Git
+/// compares the changes themselves (`git cherry`). They count as on the base branch; updating
+/// drops them from the branch.
+pub fn landed(project: &Project) -> HashSet<String> {
+    let Ok(branch) = current_branch(project) else { return HashSet::new() };
+    if is_base(&branch, &project.default_branch()) {
+        return HashSet::new();
+    }
+    let base = base_ref(project);
+    if !ref_exists(project, &base) {
+        return HashSet::new();
+    }
+    read_ok(project, &["cherry", &base, "HEAD"], "")
+        .map(|o| o.lines().filter_map(|l| l.strip_prefix("- ")).map(|h| h.trim().to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// Full hashes of the current branch's own commits, newest first, for the History tab. Empty on
+/// the base branch, where nothing can change. Commits that are on the base branch as copies
+/// don't count, and nor does anything below them.
+pub fn own_hashes(project: &Project) -> Vec<String> {
+    let Ok(branch) = current_branch(project) else { return vec![] };
+    if is_base(&branch, &project.default_branch()) {
+        return vec![];
+    }
+    let mut args = vec!["rev-list".to_string(), "--max-count=1000".into(), "HEAD".into()];
+    args.extend(base_excludes(project));
+    args.push("--".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let all: Vec<String> = read_ok(project, &args, "").map(|o| o.lines().map(str::to_string).collect()).unwrap_or_default();
+    let landed = landed(project);
+    all.into_iter().take_while(|h| !landed.contains(h)).collect()
+}
+
+fn own(project: &Project) -> Result<Own, String> {
+    if let Some(i) = interrupted(project) {
+        return Err(format!("An earlier step didn't finish ({}). Go back or keep it first; see the bar at the top.", i.label.trim_start_matches("Before ")));
+    }
+    let branch = current_branch(project)?;
+    let base_name = project.default_branch();
+    if is_base(&branch, &base_name) {
+        return Err(format!("Commits on {base_name} are shared with the whole team, so they can't be changed from here."));
+    }
+    let mut args = vec!["rev-list".to_string(), "--parents".into(), format!("--max-count={}", MAX_COMMITS + 1), "HEAD".into()];
+    args.extend(base_excludes(project));
+    args.push("--".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = read_ok(project, &args, "Couldn't read your commits.")?;
+    let rows: Vec<Vec<&str>> = out.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).filter(|v| !v.is_empty()).collect();
+    if rows.is_empty() {
+        return Err(format!("This branch has no commits of its own yet. Everything in it is on {base_name}."));
+    }
+    if rows.len() > MAX_COMMITS {
+        return Err(format!("This branch has more than {MAX_COMMITS} commits of its own. That's too many to change from here."));
+    }
+    if rows.iter().any(|r| r.len() != 2) {
+        return Err("This branch has a merge commit, so its history can't be changed from here.".into());
+    }
+    if rows.windows(2).any(|w| w[0][1] != w[1][0]) {
+        return Err("This branch's commits aren't in one line, so its history can't be changed from here.".into());
+    }
+    // Commits already on the base branch as copies stay as they are: only the ones above them
+    // are this branch's own. Mixed in between, it's unclear what's whose, so update first.
+    let landed = landed(project);
+    let mine = rows.iter().take_while(|r| !landed.contains(r[0])).count();
+    if rows[mine..].iter().any(|r| !landed.contains(r[0])) {
+        return Err(format!("Some of this branch's commits are on {base_name} already, between ones that aren't. Update first; that drops the copies."));
+    }
+    if mine == 0 {
+        return Err(format!("All of this branch's commits are on {base_name} already. Update to drop the old copies."));
+    }
+    let rows = &rows[..mine];
+    let base = rows.last().map(|r| r[1].to_string()).unwrap_or_default();
+    Ok(Own { branch, commits: rows.iter().map(|r| r[0].to_string()).collect(), base })
+}
+
+/// Full hashes for what the page sent, which must all be commits of this branch.
+fn resolve(project: &Project, own: &Own, hashes: &[String]) -> Result<Vec<String>, String> {
+    let base = project.default_branch();
+    let mut out = vec![];
+    for h in hashes {
+        check_hash(h)?;
+        let full = own.commits.iter().find(|c| c.starts_with(h.as_str())).ok_or_else(|| {
+            format!("Commit {h} is on {base} or isn't on this branch anymore, so it can't be changed from here. Look at the history again, then try once more.")
+        })?;
+        if !out.contains(full) {
+            out.push(full.clone());
+        }
+    }
+    if out.is_empty() {
+        return Err("Pick at least one commit.".into());
+    }
+    Ok(out)
+}
+
+// ---------- Restore points ----------
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Labels(HashMap<String, (String, i64)>);
+
+fn labels_path(project: &Project) -> Result<PathBuf, String> {
+    Ok(hub_dir(project)?.join("restore-points.json"))
+}
+
+fn read_labels(project: &Project) -> Labels {
+    labels_path(project).ok().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn write_labels(project: &Project, labels: &Labels) {
+    if let Ok(p) = labels_path(project)
+        && let Ok(text) = serde_json::to_string_pretty(labels)
+    {
+        let _ = std::fs::write(p, text);
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePoint {
+    pub id: String,
+    pub label: String,
+    /// Seconds since 1970.
+    pub time: i64,
+    /// Uncommitted changes were saved with it.
+    pub with_changes: bool,
+}
+
+/// Saves the branch and the uncommitted changes. Returns the restore point's id.
+fn save_point(log: &Log, project: &Project, branch: &str, label: &str) -> Result<String, String> {
+    let dir = backup_dir(branch);
+    let now = chrono::Local::now();
+    let mut name = format!("{dir}{}", now.format("%Y%m%d-%H%M%S%3f"));
+    let mut n = 2;
+    while ref_exists(project, &name) {
+        name = format!("{dir}{}-{n}", now.format("%Y%m%d-%H%M%S%3f"));
+        n += 1;
+    }
+    run_ok(log, project, &["update-ref", &name, "HEAD"], "Couldn't save a restore point, so nothing was changed.")?;
+    // `stash create` saves the changes without touching them; empty when there are none.
+    let changes = read_ok(project, &["stash", "create"], "Couldn't save your uncommitted changes, so nothing was changed.")?;
+    let changes = changes.trim();
+    if !changes.is_empty() {
+        run_ok(log, project, &["update-ref", &format!("{name}-uncommitted"), changes], "Couldn't save your uncommitted changes, so nothing was changed.")?;
+    }
+    let mut labels = read_labels(project);
+    labels.0.insert(name.clone(), (label.to_string(), now.timestamp()));
+    prune(log, project, &dir, &mut labels);
+    write_labels(project, &labels);
+    Ok(name)
+}
+
+fn point_refs(project: &Project, dir: &str) -> Vec<String> {
+    read(project, &["for-each-ref", "--sort=-refname", "--format=%(refname)", dir])
+        .map(|o| o.stdout.lines().filter(|r| !r.is_empty() && !r.ends_with("-uncommitted")).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn prune(log: &Log, project: &Project, dir: &str, labels: &mut Labels) {
+    for old in point_refs(project, dir).iter().skip(KEEP) {
+        let _ = run(log, project, &["update-ref", "-d", old]);
+        let _ = run(log, project, &["update-ref", "-d", &format!("{old}-uncommitted")]);
+        labels.0.remove(old);
+    }
+    let all: Vec<String> = labels.0.keys().cloned().collect();
+    for k in all {
+        if k.starts_with(dir) && !ref_exists(project, &k) {
+            labels.0.remove(&k);
+        }
+    }
+}
+
+/// After a branch is renamed, its restore points go along with it.
+pub fn move_points(log: &Log, project: &Project, old: &str, new: &str) {
+    let (from, to) = (backup_dir(old), backup_dir(new));
+    // Ref names can't hold spaces, so a space separates the two.
+    let refs = read(project, &["for-each-ref", "--format=%(objectname) %(refname)", &from]).map(|o| o.stdout).unwrap_or_default();
+    let mut labels = read_labels(project);
+    for line in refs.lines() {
+        let Some((sha, name)) = line.split_once(' ') else { continue };
+        let moved = format!("{to}{}", &name[from.len()..]);
+        if run(log, project, &["update-ref", &moved, sha]).is_ok_and(|o| o.ok) {
+            let _ = run(log, project, &["update-ref", "-d", name]);
+            if let Some(l) = labels.0.remove(name) {
+                labels.0.insert(moved, l);
+            }
+        }
+    }
+    write_labels(project, &labels);
+}
+
+/// The current branch's restore points, newest first. The hub's own backups (from updating)
+/// count too.
+pub fn restore_points(project: &Project) -> Result<Vec<RestorePoint>, String> {
+    let branch = current_branch(project)?;
+    let labels = read_labels(project);
+    let base = project.default_branch();
+    Ok(point_refs(project, &backup_dir(&branch))
+        .into_iter()
+        .map(|r| {
+            let (label, time) = labels.0.get(&r).cloned().unwrap_or_else(|| (format!("Before updating from {base}"), stamp_time(&r)));
+            let with_changes = ref_exists(project, &format!("{r}-uncommitted"));
+            RestorePoint { id: r, label, time, with_changes }
+        })
+        .collect())
+}
+
+/// The time in a backup's name, like ".../20261118-141500".
+fn stamp_time(name: &str) -> i64 {
+    let stamp: String = name.rsplit('/').next().unwrap_or("").chars().take(15).collect();
+    chrono::NaiveDateTime::parse_from_str(&stamp, "%Y%m%d-%H%M%S")
+        .ok()
+        .and_then(|t| t.and_local_timezone(chrono::Local).single())
+        .map(|t| t.timestamp())
+        .unwrap_or(0)
+}
+
+// ---------- Steps and the note that says one is running ----------
+
+/// Repositories (by .git folder) with a history step running in this helper right now.
+static RUNNING: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+fn running(project: &Project) -> bool {
+    let Ok(dir) = git_dir(project) else { return false };
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&dir))
+}
+
+/// Marks a step as running in this repository until the guard is dropped. None when one is
+/// running already.
+fn start_running(project: &Project) -> Result<RunningGuard, String> {
+    let dir = git_dir(project)?;
+    let mut set = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if !set.get_or_insert_with(HashSet::new).insert(dir.clone()) {
+        return Err("Another change to the history is still running.".into());
+    }
+    Ok(RunningGuard(dir))
+}
+
+struct RunningGuard(PathBuf);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        if let Some(set) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            set.remove(&self.0);
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Interrupted {
+    pub label: String,
+    /// The restore point from right before it.
+    pub point: String,
+    pub branch: String,
+}
+
+fn note_path(project: &Project) -> Result<PathBuf, String> {
+    Ok(hub_dir(project)?.join("step-running.json"))
+}
+
+/// A step that started and never finished, because the hub or the computer stopped.
+pub fn interrupted(project: &Project) -> Option<Interrupted> {
+    if running(project) {
+        return None;
+    }
+    let text = std::fs::read_to_string(note_path(project).ok()?).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Runs `f` as a history step: checks, a restore point, the note while it runs. Returns the
+/// restore point's id, for the page's Undo.
+fn step(log: &Log, project: &Project, label: &str, changes_files: bool, f: impl FnOnce(&Own) -> Result<(), String>) -> Result<String, String> {
+    if let Some(i) = interrupted(project) {
+        return Err(format!("An earlier step didn't finish ({}). Go back or keep it first; see the bar at the top.", i.label.trim_start_matches("Before ")));
+    }
+    ensure_idle(project)?;
+    let own = own(project)?;
+    if changes_files {
+        ensure_editor_closed(project, "change your branch's history")?;
+    }
+    let _running = start_running(project)?;
+    (|| {
+        let point = save_point(log, project, &own.branch, label)?;
+        let note = Interrupted { label: label.to_string(), point: point.clone(), branch: own.branch.clone() };
+        let path = note_path(project)?;
+        std::fs::write(&path, serde_json::to_string(&note).unwrap_or_default()).map_err(|e| format!("Couldn't write in the .git folder, so nothing was changed: {e}"))?;
+        let r = f(&own);
+        let _ = std::fs::remove_file(&path);
+        r.map(|_| point)
+    })()
+}
+
+/// Replays the branch's own commits with Git's interactive rebase, using `todo` (oldest first)
+/// instead of asking anyone. On any failure Git is told to abort, which puts everything back.
+fn replay(log: &Log, project: &Project, own: &Own, todo: &str, same_files: bool) -> Result<(), String> {
+    let old_head = own.commits[0].clone();
+    let old_tree = read_ok(project, &["rev-parse", "HEAD^{tree}"], "Couldn't read your commits.")?;
+    let dir = hub_dir(project)?;
+    let todo_path = dir.join("rebase-todo");
+    std::fs::write(&todo_path, todo).map_err(|e| format!("Couldn't prepare the step: {e}"))?;
+    let quoted = sh_quote(&todo_path);
+    let editor = format!("sequence.editor=cp {quoted}");
+    let result = run(
+        log,
+        project,
+        &[
+            "-c",
+            &editor,
+            "-c",
+            "core.editor=true",
+            "-c",
+            "rebase.updateRefs=false",
+            "-c",
+            "rebase.autoSquash=false",
+            "-c",
+            "rebase.missingCommitsCheck=ignore",
+            "-c",
+            "rebase.abbreviateCommands=false",
+            "rebase",
+            "-i",
+            "--autostash",
+            "--no-fork-point",
+            &own.base,
+        ],
+    );
+    let _ = std::fs::remove_file(&todo_path);
+    if !result.as_ref().is_ok_and(|o| o.ok) {
+        if git_dir(project).is_ok_and(|d| d.join("rebase-merge").exists() || d.join("rebase-apply").exists()) {
+            let _ = run(log, project, &["rebase", "--abort"]);
+        }
+        let detail = result.map(|o| o.message()).unwrap_or_else(|e| e);
+        return Err(format!("Git couldn't do this without mixing up changes: some of these commits change the same lines. Nothing changed.\n\n{detail}"));
+    }
+    if same_files {
+        let new_tree = read_ok(project, &["rev-parse", "HEAD^{tree}"], "Couldn't read your commits.")?;
+        if new_tree != old_tree {
+            let _ = run(log, project, &["reset", "--keep", &old_head]);
+            return Err("This would have changed your files, not only the history, so it was undone.".into());
+        }
+    }
+    Ok(())
+}
+
+/// A path for Git's shell: forward slashes, in single quotes.
+fn sh_quote(path: &std::path::Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\\', "/").replace('\'', r"'\''"))
+}
+
+/// A commit message in a file, and the todo line that gives the commit before it that message.
+fn message_line(project: &Project, name: &str, summary: &str, body: &str) -> Result<String, String> {
+    let summary = summary.trim();
+    if summary.is_empty() {
+        return Err("Write a short summary.".into());
+    }
+    if summary.contains('\n') {
+        return Err("The summary must be one line. Put more in the details.".into());
+    }
+    let body = body.trim();
+    let text = if body.is_empty() { format!("{summary}\n") } else { format!("{summary}\n\n{body}\n") };
+    let path = hub_dir(project)?.join(name);
+    std::fs::write(&path, text).map_err(|e| format!("Couldn't prepare the message: {e}"))?;
+    Ok(format!("exec git -c core.hooksPath=/dev/null commit --amend --allow-empty --no-verify --cleanup=whitespace -F {}\n", sh_quote(&path)))
+}
+
+fn picks(order_oldest_first: &[&String]) -> String {
+    order_oldest_first.iter().map(|h| format!("pick {h}\n")).collect()
+}
+
+// ---------- The steps ----------
+
+/// Puts the branch's own commits in a new order, newest first like the History tab.
+pub fn reorder(log: &Log, project: &Project, order: &[String]) -> Result<String, String> {
+    let own = own(project)?;
+    let wanted = resolve(project, &own, order)?;
+    let mut a = own.commits.clone();
+    let mut b = wanted.clone();
+    a.sort();
+    b.sort();
+    if a != b {
+        return Err("The list of commits changed meanwhile. Look at the history again, then try once more.".into());
+    }
+    if wanted == own.commits {
+        return Err("That's the order they're in already.".into());
+    }
+    step(log, project, "Before moving commits", true, |own| {
+        let oldest_first: Vec<&String> = wanted.iter().rev().collect();
+        replay(log, project, own, &picks(&oldest_first), true)
+    })
+}
+
+/// Turns several commits into one, in the place of the oldest of them. Commits in between move
+/// above it. `summary` and `body` are the combined commit's message.
+pub fn squash(log: &Log, project: &Project, hashes: &[String], summary: &str, body: &str) -> Result<String, String> {
+    let own = own(project)?;
+    let picked = resolve(project, &own, hashes)?;
+    if picked.len() < 2 {
+        return Err("Pick at least two commits to squash.".into());
+    }
+    let label = format!("Before squashing {} commits", picked.len());
+    step(log, project, &label, true, |own| {
+        let oldest_first: Vec<&String> = own.commits.iter().rev().collect();
+        let first = oldest_first.iter().position(|c| picked.contains(c)).unwrap_or(0);
+        let mut todo = String::new();
+        for (i, c) in oldest_first.iter().enumerate() {
+            if i == first {
+                todo.push_str(&format!("pick {c}\n"));
+                for other in oldest_first.iter().skip(i + 1).filter(|x| picked.contains(x)) {
+                    todo.push_str(&format!("fixup {other}\n"));
+                }
+                todo.push_str(&message_line(project, "squash-message", summary, body)?);
+            } else if !picked.contains(c) {
+                todo.push_str(&format!("pick {c}\n"));
+            }
+        }
+        replay(log, project, own, &todo, true)
+    })
+}
+
+/// Gives one commit a new message. Its changes stay the same.
+pub fn reword(log: &Log, project: &Project, hash: &str, summary: &str, body: &str) -> Result<String, String> {
+    let own = own(project)?;
+    let target = resolve(project, &own, &[hash.to_string()])?.remove(0);
+    let short: String = target.chars().take(7).collect();
+    step(log, project, &format!("Before editing the message of {short}"), true, |own| {
+        let mut todo = String::new();
+        for c in own.commits.iter().rev() {
+            todo.push_str(&format!("pick {c}\n"));
+            if *c == target {
+                todo.push_str(&message_line(project, "new-message", summary, body)?);
+            }
+        }
+        replay(log, project, own, &todo, true)
+    })
+}
+
+/// Takes commits out of the branch, with their changes. Later commits stay.
+pub fn drop_commits(log: &Log, project: &Project, hashes: &[String]) -> Result<String, String> {
+    let own = own(project)?;
+    let picked = resolve(project, &own, hashes)?;
+    let label = if picked.len() == 1 { "Before removing a commit".to_string() } else { format!("Before removing {} commits", picked.len()) };
+    step(log, project, &label, true, |own| {
+        let keep: Vec<&String> = own.commits.iter().rev().filter(|c| !picked.contains(c)).collect();
+        if keep.is_empty() {
+            // Every commit goes: the branch ends where it started. Untouched files stay.
+            run_ok(log, project, &["reset", "--keep", &own.base], "Couldn't remove the commits, because you changed some of their files since. Commit, stash or discard that first.")?;
+            return Ok(());
+        }
+        let todo: String = own.commits.iter().rev().map(|c| if picked.contains(c) { format!("drop {c}\n") } else { format!("pick {c}\n") }).collect();
+        replay(log, project, own, &todo, false)
+    })
+}
+
+/// Undoes `hash` and every newer commit. Their changes become uncommitted changes, and no file
+/// on disk changes, so Unreal Editor can stay open.
+pub fn undo(log: &Log, project: &Project, hash: &str) -> Result<String, String> {
+    let own = own(project)?;
+    let target = resolve(project, &own, &[hash.to_string()])?.remove(0);
+    let count = own.commits.iter().position(|c| *c == target).unwrap_or(0) + 1;
+    let label = if count == 1 { "Before undoing a commit".to_string() } else { format!("Before undoing {count} commits") };
+    step(log, project, &label, false, |_| {
+        run_ok(log, project, &["reset", "--mixed", "-q", &format!("{target}^")], "Couldn't undo the commits.")?;
+        Ok(())
+    })
+}
+
+/// Puts the branch back to a restore point. Your uncommitted changes stay; when they can't stay
+/// as they are, they go to a stash first. Going back saves a restore point too, so it can be
+/// undone as well.
+pub fn restore(log: &Log, project: &Project, id: &str) -> Result<(), String> {
+    let branch = current_branch(project)?;
+    let dir = backup_dir(&branch);
+    if !id.starts_with(&dir) || id.ends_with("-uncommitted") || !ref_exists(project, id) {
+        return Err("That restore point isn't there anymore, or belongs to another branch.".into());
+    }
+    if interrupted(project).is_none() {
+        ensure_idle(project)?;
+    }
+    ensure_editor_closed(project, "go back to a restore point")?;
+    let target = read_ok(project, &["rev-parse", "--verify", &format!("{id}^{{commit}}")], "Couldn't read the restore point.")?.trim().to_string();
+    let _running = start_running(project)?;
+    (|| {
+        let label = read_labels(project).0.get(id).map(|l| l.0.clone()).unwrap_or_else(|| "a restore point".into());
+        save_point(log, project, &branch, &format!("Before going back to: {}", label.trim_start_matches("Before ")))?;
+        // Moves the branch and the files that differ, and keeps your own changes. Git refuses
+        // if one of your changed files differs between the two too.
+        if run(log, project, &["reset", "--keep", &target])?.ok {
+            return Ok(());
+        }
+        // New files are added first, so putting the changes back is a normal merge: a file that
+        // the restore point has with the same content (after an undo, say) fits without a fuss.
+        run_ok(log, project, &["add", "-A"], "Couldn't set your changes aside, so nothing changed.")?;
+        run_ok(log, project, &["stash", "push", "-m", "Set aside before going back to a restore point"], "Couldn't set your changes aside, so nothing changed.")?;
+        run_ok(log, project, &["reset", "--hard", "-q", &target], "Couldn't go back. Your changes are in the Stashes tab.")?;
+        if !run(log, project, &["stash", "pop"])?.ok {
+            let _ = run(log, project, &["reset", "--hard", "-q", "HEAD"]);
+            return Err("Went back. Your uncommitted changes didn't fit on top of it, so they're in the Stashes tab: \"Set aside before going back to a restore point\".".into());
+        }
+        // Nothing stays ticked by accident.
+        let _ = run(log, project, &["reset", "-q"]);
+        Ok(())
+    })()
+}
+
+/// Ends a step that never finished: `go_back` returns to the restore point from before it;
+/// otherwise the branch stays as it is now (only offered when Git isn't in the middle of it).
+pub fn resolve_interrupted(log: &Log, project: &Project, go_back: bool) -> Result<(), String> {
+    let Some(i) = interrupted(project) else { return Ok(()) };
+    let dir = git_dir(project)?;
+    let mid_rebase = dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists();
+    if go_back {
+        ensure_editor_closed(project, "go back")?;
+        if mid_rebase {
+            // Git's own undo for a rebase it never finished: the branch and the set-aside
+            // changes go back to how they were.
+            run_ok(log, project, &["rebase", "--abort"], "Couldn't stop the unfinished step.")?;
+        }
+        let here = read_ok(project, &["rev-parse", "HEAD"], "Couldn't read your branch.")?;
+        let then = read_ok(project, &["rev-parse", &format!("{}^{{commit}}", i.point)], "Couldn't read the restore point.")?;
+        if here.trim() != then.trim() && current_branch(project).ok().as_deref() == Some(i.branch.as_str()) {
+            restore(log, project, &i.point)?;
+        }
+    } else if mid_rebase {
+        return Err("Git is still in the middle of that step, so it can't stay like this. Go back instead.".into());
+    }
+    let _ = std::fs::remove_file(note_path(project)?);
+    Ok(())
+}
+
+/// Whether the server has commits of this branch that are no longer here, all of them yours
+/// from before a change: then Push replaces them.
+pub fn replaces_on_server(project: &Project) -> bool {
+    let Ok(branch) = current_branch(project) else { return false };
+    let remote = remote_ref(&branch);
+    if !ref_exists(project, &remote) {
+        return false;
+    }
+    let gone = read(project, &["rev-list", "--count", &remote, "^HEAD", "--"]).ok().and_then(|o| o.stdout.trim().parse::<usize>().ok()).unwrap_or(0);
+    if gone == 0 {
+        return false;
+    }
+    let server = read_ok(project, &["rev-parse", "--verify", &remote], "").unwrap_or_default();
+    git::foreign_server_commits(&Log::default(), project, &branch, server.trim()).is_ok_and(|n| n == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gitui::tests::{commit_file, project, scenario, sh, write};
+    use crate::gitui::{changes, history_page, push};
+
+    fn subjects(p: &Project) -> Vec<String> {
+        history_page(p, 0, 50, "", None).unwrap().commits.into_iter().map(|c| c.subject).collect()
+    }
+
+    /// Three commits of feat/x: A, B, C (newest first: C, B, A).
+    fn three(name: &str) -> (PathBuf, Project, Log) {
+        let work = scenario(name);
+        let p = project(&work);
+        let log = Log::default();
+        commit_file(&log, &p, "A.txt", b"a\n");
+        commit_file(&log, &p, "B.txt", b"b\n");
+        commit_file(&log, &p, "C.txt", b"c\n");
+        (work, p, log)
+    }
+
+    #[test]
+    fn squashes_with_gaps_and_keeps_the_files() {
+        let (work, p, log) = three("rw-squash");
+        let own = own_hashes(&p);
+        assert_eq!(own.len(), 3);
+        let tree = sh(&work, &["rev-parse", "HEAD^{tree}"]);
+        // C and A, with B in between.
+        squash(&log, &p, &[own[0].clone(), own[2].clone()], "A and C together", "Both of them.").unwrap();
+        assert_eq!(subjects(&p)[..3], ["Change B.txt", "A and C together", "Initial"]);
+        assert_eq!(sh(&work, &["log", "-1", "--skip=1", "--format=%b"]), "Both of them.");
+        assert_eq!(sh(&work, &["rev-parse", "HEAD^{tree}"]), tree);
+        assert!(squash(&log, &p, &[own_hashes(&p)[0].clone()], "x", "").unwrap_err().contains("two"));
+        assert!(squash(&log, &p, &own_hashes(&p), "  ", "").unwrap_err().contains("summary"));
+    }
+
+    #[test]
+    fn never_touches_the_base_branch() {
+        let (work, p, log) = three("rw-base");
+        let initial = sh(&work, &["rev-parse", "origin/develop"]);
+        assert!(reword(&log, &p, &initial, "Renamed", "").unwrap_err().contains("develop"));
+        assert!(squash(&log, &p, &[own_hashes(&p)[0].clone(), initial.clone()], "x", "").unwrap_err().contains("develop"));
+        sh(&work, &["switch", "-q", "develop"]);
+        assert!(own_hashes(&p).is_empty());
+        assert!(undo(&log, &p, &initial).unwrap_err().contains("shared"));
+    }
+
+    #[test]
+    fn rewords_any_commit_and_undoes_it_with_a_restore_point() {
+        let (work, p, log) = three("rw-reword");
+        write(&work, "Notes.txt", b"not committed\n");
+        let own = own_hashes(&p);
+        let point = reword(&log, &p, &own[2], "Add A", "With details.").unwrap();
+        assert_eq!(subjects(&p)[..3], ["Change C.txt", "Change B.txt", "Add A"]);
+        assert_eq!(std::fs::read_to_string(work.join("Notes.txt")).unwrap(), "not committed\n");
+        assert_eq!(sh(&work, &["stash", "list"]), "");
+        let points = restore_points(&p).unwrap();
+        assert_eq!(points[0].id, point);
+        assert!(points[0].label.contains("editing the message"));
+        assert!(points[0].with_changes);
+
+        restore(&log, &p, &point).unwrap();
+        assert_eq!(subjects(&p)[2], "Change A.txt");
+        assert_eq!(std::fs::read_to_string(work.join("Notes.txt")).unwrap(), "not committed\n");
+        // Going back can be undone too.
+        let again = restore_points(&p).unwrap();
+        assert!(again[0].label.starts_with("Before going back"));
+        restore(&log, &p, &again[0].id).unwrap();
+        assert_eq!(subjects(&p)[2], "Add A");
+    }
+
+    #[test]
+    fn moves_removes_and_undoes_commits() {
+        let (work, p, log) = three("rw-move");
+        let own = own_hashes(&p);
+        reorder(&log, &p, &[own[2].clone(), own[0].clone(), own[1].clone()]).unwrap();
+        assert_eq!(subjects(&p)[..3], ["Change A.txt", "Change C.txt", "Change B.txt"]);
+        assert!(reorder(&log, &p, &own_hashes(&p)[..2]).unwrap_err().contains("changed meanwhile"));
+
+        drop_commits(&log, &p, &[own_hashes(&p)[1].clone()]).unwrap();
+        assert!(!work.join("C.txt").exists());
+        assert_eq!(subjects(&p)[..2], ["Change A.txt", "Change B.txt"]);
+
+        // Undo keeps the files and makes the changes uncommitted again.
+        let older = own_hashes(&p)[1].clone();
+        undo(&log, &p, &older).unwrap();
+        assert_eq!(subjects(&p)[0], "Initial");
+        assert!(work.join("A.txt").exists() && work.join("B.txt").exists());
+        let mut paths: Vec<String> = changes(&p).unwrap().into_iter().map(|f| f.path).collect();
+        paths.sort();
+        assert_eq!(paths, ["A.txt", "B.txt"]);
+        // And going back puts the commits back, with the same files.
+        let point = restore_points(&p).unwrap()[0].id.clone();
+        restore(&log, &p, &point).unwrap();
+        assert_eq!(subjects(&p)[..2], ["Change A.txt", "Change B.txt"]);
+        assert!(changes(&p).unwrap().is_empty(), "{:?}", changes(&p).unwrap());
+    }
+
+    #[test]
+    fn a_clash_changes_nothing() {
+        let work = scenario("rw-clash");
+        let p = project(&work);
+        let log = Log::default();
+        commit_file(&log, &p, "A.txt", b"one\n");
+        commit_file(&log, &p, "A.txt", b"two\n");
+        commit_file(&log, &p, "A.txt", b"three\n");
+        let head = sh(&work, &["rev-parse", "HEAD"]);
+        let own = own_hashes(&p);
+        assert!(drop_commits(&log, &p, &[own[1].clone()]).unwrap_err().contains("Nothing changed"));
+        assert!(reorder(&log, &p, &[own[1].clone(), own[0].clone(), own[2].clone()]).unwrap_err().contains("Nothing changed"));
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
+        assert!(git::repo_busy(&p).is_none());
+        assert!(interrupted(&p).is_none());
+    }
+
+    #[test]
+    fn finds_a_step_that_never_finished_and_goes_back() {
+        let (work, p, log) = three("rw-crash");
+        let head = sh(&work, &["rev-parse", "HEAD"]);
+        let own = own_hashes(&p);
+        // Like the hub stopping halfway: a restore point and the note, then a rebase that stops.
+        let point = save_point(&log, &p, "feat/x", "Before squashing 2 commits").unwrap();
+        let note = Interrupted { label: "Before squashing 2 commits".into(), point, branch: "feat/x".into() };
+        std::fs::write(note_path(&p).unwrap(), serde_json::to_string(&note).unwrap()).unwrap();
+        let todo = format!("pick {}\nbreak\npick {}\npick {}\n", own[2], own[1], own[0]);
+        std::fs::write(work.join("todo.txt"), todo).unwrap();
+        let editor = format!("sequence.editor=cp '{}'", work.join("todo.txt").display().to_string().replace('\\', "/"));
+        sh(&work, &["-c", &editor, "rebase", "-i", &format!("{}^", own[2])]);
+        assert!(interrupted(&p).is_some());
+        assert!(squash(&log, &p, &own[..2], "x", "").unwrap_err().contains("didn't finish"));
+        assert!(resolve_interrupted(&log, &p, false).unwrap_err().contains("middle"));
+        resolve_interrupted(&log, &p, true).unwrap();
+        assert!(interrupted(&p).is_none());
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
+        assert!(git::repo_busy(&p).is_none());
+    }
+
+    #[test]
+    fn push_replaces_changed_commits_on_the_server_but_not_a_teammates() {
+        let (work, p, log) = three("rw-push");
+        push(&log, &p).unwrap();
+        let own = own_hashes(&p);
+        squash(&log, &p, &own[..2], "B and C", "").unwrap();
+        assert!(replaces_on_server(&p));
+        push(&log, &p).unwrap();
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), sh(&work, &["rev-parse", "origin/feat/x"]));
+        assert!(!replaces_on_server(&p));
+
+        // A teammate's commit on the branch on the server blocks replacing it.
+        let other = work.parent().unwrap().join("other");
+        sh(work.parent().unwrap(), &["clone", "-q", "-b", "feat/x", work.parent().unwrap().join("origin.git").to_str().unwrap(), "other"]);
+        sh(&other, &["config", "user.name", "Mate"]);
+        sh(&other, &["config", "user.email", "mate@example.com"]);
+        write(&other, "Mate.txt", b"mine\n");
+        sh(&other, &["add", "-A"]);
+        sh(&other, &["commit", "-qm", "Teammate's work"]);
+        sh(&other, &["push", "-q", "origin", "feat/x"]);
+        reword(&log, &p, &own_hashes(&p)[0], "B and C, renamed", "").unwrap();
+        assert!(push(&log, &p).is_err());
+        assert!(sh(&other, &["ls-remote", "origin", "feat/x"]).starts_with(&sh(&other, &["rev-parse", "HEAD"])));
+    }
+    #[test]
+    fn commits_merged_as_copies_count_as_on_the_base_branch() {
+        let (work, p, log) = three("rw-landed");
+        push(&log, &p).unwrap();
+        // GitHub's "Rebase and merge": A and B land on develop as copies with new hashes.
+        let seed = work.parent().unwrap().join("seed");
+        sh(&seed, &["fetch", "-q", "origin"]);
+        sh(&seed, &["checkout", "-q", "develop"]);
+        sh(&seed, &["reset", "-q", "--hard", "origin/develop"]);
+        let own = own_hashes(&p);
+        sh(&seed, &["-c", "user.name=GitHub", "cherry-pick", &own[2], &own[1]]);
+        sh(&seed, &["push", "-q", "origin", "develop"]);
+        sh(&work, &["fetch", "-q", "origin"]);
+
+        let landed = landed(&p);
+        assert!(landed.contains(&own[2]) && landed.contains(&own[1]) && !landed.contains(&own[0]));
+        assert_eq!(own_hashes(&p), vec![own[0].clone()]);
+        assert_eq!(history_page(&p, 0, 50, "", None).unwrap().landed.len(), 2);
+        assert!(reword(&log, &p, &own[1], "Not mine anymore", "").unwrap_err().contains("develop"));
+        reword(&log, &p, &own[0], "Still mine", "").unwrap();
+        assert_eq!(subjects(&p)[0], "Still mine");
+    }
+
+}

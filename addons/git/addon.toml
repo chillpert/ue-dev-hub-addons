@@ -1,8 +1,9 @@
 id = "git"
 name = "Git"
-description = "Commit, push, update, switch branches and stash changes without another Git program."
-version = "1.0.0"
+description = "Commit, push, update, switch branches, stash changes, lock and unlock files and work with GitHub pull requests without another Git program."
+version = "1.2.0"
 api = 1
+min_hub = "0.2.0"
 
 [[pages]]
 id = "git"

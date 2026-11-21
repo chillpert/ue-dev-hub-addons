@@ -23,13 +23,13 @@ const TRANSFER_IDLE: Duration = Duration::from_secs(5 * 60);
 /// make another Git program fail.
 const GLOBAL_ARGS: &[&str] = &["--literal-pathspecs", "--no-optional-locks"];
 
-fn run(log: &Log, project: &Project, args: &[&str]) -> Result<proc::Output, String> {
+pub(crate) fn run(log: &Log, project: &Project, args: &[&str]) -> Result<proc::Output, String> {
     let mut all = GLOBAL_ARGS.to_vec();
     all.extend_from_slice(args);
     git::git(log, project, &all)
 }
 
-fn run_ok(log: &Log, project: &Project, args: &[&str], error: &str) -> Result<proc::Output, String> {
+pub(crate) fn run_ok(log: &Log, project: &Project, args: &[&str], error: &str) -> Result<proc::Output, String> {
     let out = run(log, project, args)?;
     if out.ok { Ok(out) } else { Err(format!("{error}\n\n{}", out.message())) }
 }
@@ -39,11 +39,11 @@ fn quiet() -> Log {
 }
 
 /// Read-only Git call that doesn't write to the console.
-fn read(project: &Project, args: &[&str]) -> Result<proc::Output, String> {
+pub(crate) fn read(project: &Project, args: &[&str]) -> Result<proc::Output, String> {
     run(&quiet(), project, args)
 }
 
-fn read_ok(project: &Project, args: &[&str], error: &str) -> Result<String, String> {
+pub(crate) fn read_ok(project: &Project, args: &[&str], error: &str) -> Result<String, String> {
     Ok(run_ok(&quiet(), project, args, error)?.stdout)
 }
 
@@ -113,14 +113,135 @@ pub struct Overview {
     pub push_policy: String,
     /// The kinds of branch to pick from for a new one, like "feat". Empty: any name.
     pub branch_prefixes: Vec<String>,
+    /// A change to the history that never finished.
+    pub interrupted: Option<crate::rewrite::Interrupted>,
+    /// The server has commits of this branch that were changed here: Push replaces them.
+    pub replaces_on_server: bool,
+    /// Commits of this branch that are on the base branch already as copies.
+    pub landed: usize,
+    /// An older commit is checked out instead of a branch.
+    pub detached: Option<Detached>,
 }
 
-fn has_head(project: &Project) -> bool {
+/// A commit checked out on its own, to look at an older version of the project.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Detached {
+    pub hash: String,
+    pub full: String,
+    pub subject: String,
+    /// The branch it was checked out from, to go back to.
+    pub back_to: Option<String>,
+}
+
+fn detached_from_path(project: &Project) -> Result<PathBuf, String> {
+    let dir = git_dir(project)?.join("ue-dev-hub");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't write in the .git folder: {e}"))?;
+    Ok(dir.join("detached-from"))
+}
+
+/// The commit checked out on its own, if HEAD isn't on a branch and Git isn't in the middle of
+/// something else (an unfinished rebase also leaves HEAD without a branch).
+pub fn detached(project: &Project) -> Option<Detached> {
+    if git::repo_busy(project).is_some() || read(project, &["symbolic-ref", "-q", "HEAD"]).is_ok_and(|o| o.ok) {
+        return None;
+    }
+    let out = read_ok(project, &["log", "-1", "--format=%H%x1f%h%x1f%s", "HEAD", "--"], "").ok()?;
+    let mut f = out.trim().splitn(3, '\u{1f}');
+    let (full, hash, subject) = (f.next()?.to_string(), f.next()?.to_string(), f.next().unwrap_or("").to_string());
+    let back_to = detached_from_path(project).ok().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    Some(Detached { hash, full, subject, back_to })
+}
+
+/// Checks out a commit on its own, to look at the project as it was then. The branch it came
+/// from is remembered, so the page can offer to go back. Refused with uncommitted changes, so
+/// nothing gets mixed into the old version or lost.
+/// `pr`: the pull request the commit is from. When it isn't on this computer yet, the pull
+/// request is fetched first (GitHub keeps every one under refs/pull/<n>/head).
+pub fn checkout_commit(log: &Log, project: &Project, hash: &str, pr: Option<u64>) -> Result<Vec<String>, String> {
+    check_hash(hash)?;
+    ensure_idle(project)?;
+    let have = |h: &str| read(project, &["rev-parse", "--verify", "--quiet", &format!("{h}^{{commit}}")]).is_ok_and(|o| o.ok);
+    if !have(hash)
+        && let Some(n) = pr
+    {
+        let refspec = format!("+refs/pull/{n}/head:refs/ue-dev-hub/pull/{n}");
+        run_ok(log, project, &["fetch", "origin", &refspec], "Couldn't get the pull request's commits from the server. Check your connection and try again.")?;
+    }
+    let full = read_ok(project, &["rev-parse", "--verify", "--quiet", &format!("{hash}^{{commit}}")], "That commit isn't on this computer or the server anymore.")?.trim().to_string();
+    if !changes(project)?.is_empty() {
+        return Err("You have uncommitted changes. Commit or stash them first, so they don't get mixed into the older version.".into());
+    }
+    ensure_editor_closed(project, "check out another version")?;
+    // Jumping from one old commit to another keeps the branch from before the first.
+    if let Ok(branch) = current_branch(project) {
+        std::fs::write(detached_from_path(project)?, &branch).map_err(|e| format!("Couldn't write in the .git folder: {e}"))?;
+    }
+    let short: String = full.chars().take(9).collect();
+    lfs_prefetch(log, project, &full, &short)?;
+    let out = run(log, project, &["switch", "--detach", &full])?;
+    let here = read_ok(project, &["rev-parse", "HEAD"], "")?;
+    if here.trim() != full {
+        return Err(format!("Couldn't check out that commit.\n\n{}", out.message()));
+    }
+    let mut warnings = vec![];
+    if !out.ok {
+        warnings.push(format!("Checked out {short}, but a Git hook reported a problem:\n\n{}", out.message()));
+    }
+    warnings.extend(git::update_submodules(log, project));
+    Ok(warnings)
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Renamed {
+    /// The old name is still on the server: Push puts the branch there under the new name,
+    /// and the old one stays until someone deletes it (it may have a pull request).
+    pub old_on_server: bool,
+}
+
+/// Renames the current branch. Its restore points move along. The server isn't touched.
+pub fn rename_branch(log: &Log, project: &Project, new_name: &str) -> Result<Renamed, String> {
+    ensure_idle(project)?;
+    let old = current_branch(project)?;
+    let base = project.default_branch();
+    if is_base(&old, &base) {
+        return Err(format!("{base} is the team's base branch, so it can't be renamed from here."));
+    }
+    if let Some(problem) = branch_name_problem(project, new_name) {
+        return Err(problem.into());
+    }
+    if is_base(new_name, &base) {
+        return Err(format!("{base} is the team's base branch. Pick another name."));
+    }
+    if new_name == old {
+        return Err("That's its name already.".into());
+    }
+    // Names are case-insensitive on Windows, so "Fix/X" next to "fix/x" would clash.
+    if local_branches(project)?.iter().any(|b| b.eq_ignore_ascii_case(new_name) && *b != old) {
+        return Err("A branch with this name already exists.".into());
+    }
+    let old_on_server = ref_exists(project, &remote_ref(&old));
+    run_ok(log, project, &["branch", "-m", &old, new_name], "Couldn't rename the branch.")?;
+    // The old upstream would make Git push to the old name; the hub's Push sets the new one.
+    let _ = run(log, project, &["branch", "--unset-upstream", new_name]);
+    crate::rewrite::move_points(log, project, &old, new_name);
+    Ok(Renamed { old_on_server })
+}
+
+/// Goes back from a commit checked out on its own to the branch it came from.
+pub fn leave_detached(log: &Log, project: &Project) -> Result<Vec<String>, String> {
+    let d = detached(project).ok_or("You're on a branch already.")?;
+    let branch = d.back_to.ok_or("The hub doesn't know which branch you came from. Pick one in the branch menu.")?;
+    switch_branch(log, project, &branch)
+}
+
+pub(crate) fn has_head(project: &Project) -> bool {
     read(project, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok_and(|o| o.ok)
 }
 
 /// The current branch, also before its first commit.
-fn current_branch(project: &Project) -> Result<String, String> {
+pub(crate) fn current_branch(project: &Project) -> Result<String, String> {
     let out = read(project, &["symbolic-ref", "--short", "-q", "HEAD"])?;
     if out.ok && !out.stdout.is_empty() {
         return Ok(out.stdout);
@@ -137,7 +258,7 @@ pub fn is_base(branch: &str, base: &str) -> bool {
 }
 
 /// Refuses while another program uses Git, or a rebase or merge is unfinished.
-fn ensure_idle(project: &Project) -> Result<(), String> {
+pub(crate) fn ensure_idle(project: &Project) -> Result<(), String> {
     match git::repo_busy(project) {
         Some(busy) => Err(busy),
         None => Ok(()),
@@ -145,7 +266,7 @@ fn ensure_idle(project: &Project) -> Result<(), String> {
 }
 
 /// Refuses steps that rewrite files while Unreal Editor holds them open.
-fn ensure_editor_closed(project: &Project, what: &str) -> Result<(), String> {
+pub(crate) fn ensure_editor_closed(project: &Project, what: &str) -> Result<(), String> {
     if project.editor_running() {
         return Err(format!("Unreal Editor is open. Save your work and close it before you {what}, so it doesn't hold or overwrite the files that change."));
     }
@@ -280,23 +401,23 @@ fn local_branches(project: &Project) -> Result<Vec<String>, String> {
     Ok(out.lines().filter_map(|l| l.strip_prefix("refs/heads/")).filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
-fn ref_exists(project: &Project, r: &str) -> bool {
+pub(crate) fn ref_exists(project: &Project, r: &str) -> bool {
     read(project, &["rev-parse", "--verify", "--quiet", r]).is_ok_and(|o| o.ok)
 }
 
-fn remote_ref(branch: &str) -> String {
+pub(crate) fn remote_ref(branch: &str) -> String {
     format!("refs/remotes/origin/{branch}")
 }
 
 /// Where the base branch's latest commits are: the server's copy, if it's known. Full ref
 /// names, so a local branch called "origin/develop" can't stand in for it.
-fn base_ref(project: &Project) -> String {
+pub(crate) fn base_ref(project: &Project) -> String {
     let base = project.default_branch();
     let remote = remote_ref(&base);
     if ref_exists(project, &remote) { remote } else { format!("refs/heads/{base}") }
 }
 
-fn count_revs(project: &Project, revs: &[String]) -> Result<usize, String> {
+pub(crate) fn count_revs(project: &Project, revs: &[String]) -> Result<usize, String> {
     let mut args = vec!["rev-list", "--count"];
     args.extend(revs.iter().map(String::as_str));
     // "--" so a file called HEAD can't be taken for the revision.
@@ -307,7 +428,7 @@ fn count_revs(project: &Project, revs: &[String]) -> Result<usize, String> {
 
 /// The commits here that aren't on the server yet: not on your branch there, and not on the
 /// base branch either (after an update, the team's new commits aren't yours to push).
-fn unpushed_revs(project: &Project, branch: &str) -> Vec<String> {
+pub(crate) fn unpushed_revs(project: &Project, branch: &str) -> Vec<String> {
     let mut revs = vec!["HEAD".to_string()];
     let remote = remote_ref(branch);
     if ref_exists(project, &remote) {
@@ -367,7 +488,30 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
         let files = s.spawn(|| changes(project));
         let branch = match current_branch(project) {
             Ok(b) => b,
-            Err(e) => return Err(repo_busy.clone().unwrap_or(e)),
+            Err(e) => {
+                let Some(d) = (repo_busy.is_none()).then(|| detached(project)).flatten() else { return Err(repo_busy.clone().unwrap_or(e)) };
+                let files = files.join().map_err(|_| "Couldn't read your changes.".to_string())??;
+                return Ok(Overview {
+                    root: project.root.display().to_string(),
+                    branch: d.back_to.clone().unwrap_or_else(|| d.hash.clone()),
+                    base_branch: base_branch.clone(),
+                    on_base: false,
+                    branches: Refs::read(project)?.local_branches(),
+                    on_server: false,
+                    ahead: 0,
+                    incoming: 0,
+                    files,
+                    repo_busy,
+                    editor_running,
+                    strategy: project.config.git.update.clone(),
+                    push_policy: project.config.git.push.clone(),
+                    branch_prefixes: project.config.git.branch_prefixes.clone(),
+                    interrupted: crate::rewrite::interrupted(project),
+                    replaces_on_server: false,
+                    landed: 0,
+                    detached: Some(d),
+                });
+            }
         };
         let refs = Refs::read(project)?;
         let on_base = is_base(&branch, &base_branch);
@@ -398,6 +542,10 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             strategy: project.config.git.update.clone(),
             push_policy: project.config.git.push.clone(),
             branch_prefixes: project.config.git.branch_prefixes.clone(),
+            interrupted: crate::rewrite::interrupted(project),
+            replaces_on_server: on_server && crate::rewrite::replaces_on_server(project),
+            landed: crate::rewrite::landed(project).len(),
+            detached: None,
             branch,
             base_branch: base_branch.clone(),
             on_base,
@@ -455,8 +603,37 @@ fn new_file_diff(full: &Path) -> Result<Diff, String> {
 }
 
 /// Everything that changed in `path` since the last commit, staged or not.
+#[cfg(test)]
 pub fn diff(project: &Project, path: &str) -> Result<Diff, String> {
+    diff_with(project, path, None)
+}
+
+/// What the page already knows about a changed file from the list, so the diff needs one Git
+/// call (none for a new file) instead of several.
+#[derive(Deserialize, Default, Clone, Copy)]
+pub struct DiffHint {
+    pub binary: bool,
+    /// Not known to Git yet (kind "U").
+    pub untracked: bool,
+}
+
+pub fn diff_with(project: &Project, path: &str, hint: Option<DiffHint>) -> Result<Diff, String> {
     check_paths(&[path.to_string()])?;
+    if let Some(hint) = hint {
+        if hint.binary {
+            return Ok(Diff { binary: true, ..Default::default() });
+        }
+        let full = project.root.join(path);
+        if hint.untracked && full.is_file() {
+            return new_file_diff(&full);
+        }
+        // Fails before the first commit; the long way below handles that.
+        if !hint.untracked
+            && let Ok(out) = read_raw(project, &["-c", "core.quotePath=false", "diff", "HEAD", "--no-color", "--no-ext-diff", "-M", "--", path], "")
+        {
+            return Ok(finish_diff(out));
+        }
+    }
     if is_binary_path(project, path) {
         return Ok(Diff { binary: true, ..Default::default() });
     }
@@ -475,12 +652,15 @@ pub fn diff(project: &Project, path: &str) -> Result<Diff, String> {
 
 /// `paths` plus the old names of renamed files among them, so a rename is always ticked or
 /// unticked as a whole. Unticking only the new name would leave the old file's deletion staged.
-fn with_renames(project: &Project, paths: &[String]) -> Result<Vec<String>, String> {
+/// `paths` plus the old names of renames among them, so a rename is ticked or unticked as a
+/// whole. `keep` decides which old names to add.
+fn with_renames(project: &Project, paths: &[String], keep: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
     let mut all = paths.to_vec();
     for f in changes(project)? {
         if let Some(orig) = f.orig_path
             && paths.contains(&f.path)
             && !all.contains(&orig)
+            && keep(&orig)
         {
             all.push(orig);
         }
@@ -488,10 +668,17 @@ fn with_renames(project: &Project, paths: &[String]) -> Result<Vec<String>, Stri
     Ok(all)
 }
 
+/// Whether Git's index has `path`.
+fn in_index(project: &Project, path: &str) -> bool {
+    read(project, &["ls-files", "--error-unmatch", "--", path]).is_ok_and(|o| o.ok)
+}
+
 pub fn stage(log: &Log, project: &Project, paths: &[String]) -> Result<(), String> {
     check_paths(paths)?;
     ensure_idle(project)?;
-    let paths = with_renames(project, paths)?;
+    // Once a rename is ticked, its old name is gone from both the disk and the index. Naming it
+    // again would make Git refuse the whole call, and its deletion is already ticked anyway.
+    let paths = with_renames(project, paths, |orig| project.root.join(orig).symlink_metadata().is_ok() || in_index(project, orig))?;
     let mut args = vec!["add", "-A", "--"];
     args.extend(paths.iter().map(String::as_str));
     run_ok(log, project, &args, "Couldn't add the files to the commit.")?;
@@ -501,14 +688,15 @@ pub fn stage(log: &Log, project: &Project, paths: &[String]) -> Result<(), Strin
 pub fn unstage(log: &Log, project: &Project, paths: &[String]) -> Result<(), String> {
     check_paths(paths)?;
     ensure_idle(project)?;
-    let paths = with_renames(project, paths)?;
+    // The old name goes back into the index from the last commit, where it still is.
+    let paths = with_renames(project, paths, |_| true)?;
     let mut args = if has_head(project) { vec!["restore", "--staged", "--"] } else { vec!["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"] };
     args.extend(paths.iter().map(String::as_str));
     run_ok(log, project, &args, "Couldn't take the files out of the commit.")?;
     Ok(())
 }
 
-fn git_dir(project: &Project) -> Result<PathBuf, String> {
+pub(crate) fn git_dir(project: &Project) -> Result<PathBuf, String> {
     Ok(PathBuf::from(read_ok(project, &["rev-parse", "--absolute-git-dir"], "This folder isn't a Git repository.")?.trim()))
 }
 
@@ -668,6 +856,40 @@ pub struct PushResult {
 }
 
 pub fn push(log: &Log, project: &Project) -> Result<PushResult, String> {
+    push_rev(log, project, "HEAD", None)
+}
+
+/// What pushing up to a commit would do, asked of the server first, so the page can say so
+/// before anything changes there.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct PushPlan {
+    /// The branch isn't on the server yet: pushing puts it there.
+    pub publish: bool,
+    /// Commits the server gets.
+    pub commits: usize,
+    /// Commits of yours on the server that aren't in what's pushed (newer ones, or ones changed
+    /// here since): the push takes them off the server. They stay on this computer.
+    pub removes: usize,
+    /// Commits on the server that aren't yours or here at all: the push is refused.
+    pub foreign: usize,
+    /// Commits here after this one, which stay on this computer.
+    pub stay_local: usize,
+    /// The server's commit when asked, so the push only goes ahead if it's still the same.
+    pub server: Option<String>,
+}
+
+/// The full hash of `hash`, which must be on the current branch.
+fn branch_commit(project: &Project, hash: &str) -> Result<String, String> {
+    check_hash(hash)?;
+    let full = read_ok(project, &["rev-parse", "--verify", "--quiet", &format!("{hash}^{{commit}}")], "That commit isn't here.")?.trim().to_string();
+    if !read(project, &["merge-base", "--is-ancestor", &full, "HEAD"])?.ok {
+        return Err("That commit isn't on this branch anymore. Look at the history again.".into());
+    }
+    Ok(full)
+}
+
+fn push_checks(project: &Project) -> Result<String, String> {
     ensure_idle(project)?;
     let branch = current_branch(project)?;
     let base = project.default_branch();
@@ -680,40 +902,102 @@ pub fn push(log: &Log, project: &Project) -> Result<PushResult, String> {
     if !has_head(project) {
         return Err("There's nothing to push yet. Commit something first.".into());
     }
-    let refspec = format!("HEAD:refs/heads/{branch}");
-    let remote = remote_ref(&branch);
+    Ok(branch)
+}
+
+/// `rev` and the base branch's commits left out: what's new for the server.
+fn new_for_server(project: &Project, rev: &str, server: Option<&str>) -> Result<usize, String> {
+    let mut revs = vec![rev.to_string()];
+    if let Some(s) = server {
+        revs.push(format!("^{s}"));
+    }
+    let base = base_ref(project);
+    if ref_exists(project, &base) {
+        revs.push(format!("^{base}"));
+    }
+    count_revs(project, &revs)
+}
+
+pub fn push_plan(log: &Log, project: &Project, hash: &str) -> Result<PushPlan, String> {
+    let branch = push_checks(project)?;
+    let rev = branch_commit(project, hash)?;
+    let stay_local = count_revs(project, &["HEAD".into(), format!("^{rev}")])?;
     if !on_server(log, project, &branch)? {
+        return Ok(PushPlan { publish: true, commits: new_for_server(project, &rev, None)?, removes: 0, foreign: 0, stay_local, server: None });
+    }
+    let remote = remote_ref(&branch);
+    let fetch = format!("+refs/heads/{branch}:{remote}");
+    run_ok(log, project, &["fetch", "origin", &fetch], "Couldn't check your branch on the server. Check your connection and try again.")?;
+    let server = read_ok(project, &["rev-parse", "--verify", &remote], "Couldn't read your branch on the server.")?.trim().to_string();
+    let removes = count_revs(project, &[server.clone(), format!("^{rev}")])?;
+    let foreign = if removes > 0 { git::foreign_server_commits(log, project, &branch, &server)? } else { 0 };
+    Ok(PushPlan { publish: false, commits: new_for_server(project, &rev, Some(&server))?, removes, foreign, stay_local, server: Some(server) })
+}
+
+/// Pushes the branch up to `hash`; newer commits stay on this computer. `expect`: the server's
+/// commit from the plan the person agreed to. If the server changed since, nothing is pushed.
+pub fn push_up_to(log: &Log, project: &Project, hash: &str, expect: Option<&str>) -> Result<PushResult, String> {
+    push_checks(project)?;
+    let rev = branch_commit(project, hash)?;
+    push_rev(log, project, &rev, expect)
+}
+
+fn push_rev(log: &Log, project: &Project, rev: &str, expect: Option<&str>) -> Result<PushResult, String> {
+    let branch = push_checks(project)?;
+    let refspec = format!("{rev}:refs/heads/{branch}");
+    let remote = remote_ref(&branch);
+    let whole = rev == "HEAD";
+    if !on_server(log, project, &branch)? {
+        if expect.is_some() {
+            return Err("Your branch was taken off the server since you looked. Look again, then push.".into());
+        }
         // Never pushed, or deleted on the server since: a copy of it from before is out of date.
         if ref_exists(project, &remote) {
             run_ok(log, project, &["update-ref", "-d", &remote], "Couldn't forget the old copy of your branch.")?;
         }
-        let commits = count_revs(project, &unpushed_revs(project, &branch))?;
-        run_streamed(log, project, &["push", "--progress", "-u", "origin", &refspec], "Couldn't put your branch on the server. Check your connection and try again.")?;
-        note_pushed(log, project, &remote);
+        let commits = new_for_server(project, rev, None)?;
+        // Git only sets where the branch pushes to when the whole branch goes.
+        let mut args = vec!["push", "--progress"];
+        if whole {
+            args.push("-u");
+        }
+        args.extend(["origin", &refspec]);
+        run_streamed(log, project, &args, "Couldn't put your branch on the server. Check your connection and try again.")?;
+        note_pushed(log, project, &remote, rev);
+        if !whole {
+            let _ = run(log, project, &["branch", &format!("--set-upstream-to={remote}")]);
+        }
         return Ok(PushResult { commits, published: true });
     }
     // An explicit target, so the server's copy is updated also in clones that only fetch some
     // branches (single-branch clones, custom fetch settings).
     let fetch = format!("+refs/heads/{branch}:{remote}");
     run_ok(log, project, &["fetch", "origin", &fetch], "Couldn't check your branch on the server. Check your connection and try again.")?;
-    let commits = count_revs(project, &unpushed_revs(project, &branch))?;
     // Read the server's commit once. Every check below and the push itself use exactly this
     // commit, so a teammate's push that lands in between is never overwritten.
     let server = read_ok(project, &["rev-parse", "--verify", &remote], "Couldn't read your branch on the server.")?.trim().to_string();
-    let server_only = count_revs(project, &[server.clone(), "^HEAD".into()])?;
+    if expect.is_some_and(|e| e != server) {
+        return Err("Your branch on the server changed since you looked, so nothing was pushed. Look again, then push.".into());
+    }
+    let commits = new_for_server(project, rev, Some(&server))?;
+    let server_only = count_revs(project, &[server.clone(), format!("^{rev}")])?;
     if server_only == 0 {
         // A normal push: Git refuses it by itself if the server moved meanwhile.
-        run_streamed(log, project, &["push", "--progress", "-u", "origin", &refspec], "Couldn't push. Check your connection and try again.")?;
+        run_streamed(log, project, &["push", "--progress", "origin", &refspec], "Couldn't push. Check your connection and try again.")?;
     } else if git::foreign_server_commits(log, project, &branch, &server)? == 0 {
-        // The server only has your commits from before an update rebased them.
+        // The server only has commits of yours that this push leaves out: newer ones, or ones
+        // from before an update or a change to the history.
         let lease = format!("--force-with-lease=refs/heads/{branch}:{server}");
-        run_streamed(log, project, &["push", "--progress", "-u", &lease, "origin", &refspec], "Couldn't push. Your branch on the server changed meanwhile, or the connection dropped. Press Check, then try again.")?;
+        run_streamed(log, project, &["push", "--progress", &lease, "origin", &refspec], "Couldn't push. Your branch on the server changed meanwhile, or the connection dropped. Press Check, then try again.")?;
     } else {
         return Err(format!(
             "Your branch '{branch}' on the server has {server_only} commit(s) that aren't on this computer, probably pushed from another computer or by a teammate. Pushing would overwrite them, so it's blocked."
         ));
     }
-    note_pushed(log, project, &remote);
+    if whole {
+        let _ = run(log, project, &["branch", &format!("--set-upstream-to={remote}")]);
+    }
+    note_pushed(log, project, &remote, rev);
     Ok(PushResult { commits, published: false })
 }
 
@@ -729,10 +1013,10 @@ fn on_server(log: &Log, project: &Project, branch: &str) -> Result<bool, String>
     Ok(out.stdout.lines().any(|l| l.split('\t').nth(1) == Some(full.as_str())))
 }
 
-/// After a push, the server has HEAD. Git only records that itself when the clone fetches this
+/// After a push, the server has `rev`. Git only records that itself when the clone fetches this
 /// branch, so it's recorded here; otherwise the page would keep offering to push.
-fn note_pushed(log: &Log, project: &Project, remote: &str) {
-    let _ = run(log, project, &["update-ref", remote, "HEAD"]);
+fn note_pushed(log: &Log, project: &Project, remote: &str, rev: &str) {
+    let _ = run(log, project, &["update-ref", remote, rev]);
 }
 
 /// The update from the Launch screen, but only by rebasing: the Git page never makes merge commits.
@@ -838,7 +1122,29 @@ pub fn switch_branch(log: &Log, project: &Project, name: &str) -> Result<Vec<Str
     }
     ensure_editor_closed(project, "switch branches")?;
     lfs_prefetch(log, project, &format!("refs/heads/{name}"), name)?;
-    switch(log, project, &["switch", name], name).map_err(|said| format!("Couldn't switch branches.\n\n{said}"))
+    let warnings = switch(log, project, &["switch", name], name).map_err(|said| format!("Couldn't switch branches.\n\n{said}"))?;
+    if let Ok(p) = detached_from_path(project) {
+        let _ = std::fs::remove_file(p);
+    }
+    Ok(warnings)
+}
+
+/// Switches to a branch that's on the server, like a pull request's, making the branch on this
+/// computer if there's none yet.
+pub fn switch_to_server_branch(log: &Log, project: &Project, name: &str) -> Result<Vec<String>, String> {
+    if name.is_empty() || name.starts_with('-') {
+        return Err(format!("There's no branch called {name} on the server."));
+    }
+    ensure_idle(project)?;
+    if !changes(project)?.is_empty() {
+        return Err("You have uncommitted changes. Commit or stash them first, so they don't end up on the other branch.".into());
+    }
+    ensure_editor_closed(project, "switch branches")?;
+    run_ok(log, project, &["fetch", "origin", &format!("+refs/heads/{name}:refs/remotes/origin/{name}")], "Couldn't get the branch from the server.")?;
+    if !local_branches(project)?.iter().any(|b| b == name) {
+        run_ok(log, project, &["branch", "--track", name, &format!("refs/remotes/origin/{name}")], "Couldn't make the branch on this computer.")?;
+    }
+    switch_branch(log, project, name)
 }
 
 // ---------- Stashes ----------
@@ -850,7 +1156,8 @@ pub struct Stash {
     pub id: String,
     pub name: String,
     pub branch: String,
-    pub when: String,
+    /// When it was stashed, in seconds since 1970.
+    pub time: i64,
     pub files: Vec<ChangedPath>,
 }
 
@@ -922,17 +1229,54 @@ fn stash_ids(project: &Project) -> Result<Vec<String>, String> {
     Ok(out.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
+/// Every stash, newest first, without its files: (id, subject, time).
+fn stash_list(project: &Project) -> Result<Vec<(String, String, i64)>, String> {
+    let out = read_ok(project, &["stash", "list", "--format=%H%x1f%gs%x1f%ct"], "Couldn't read your stashes.")?;
+    Ok(out
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.splitn(3, '\u{1f}');
+            let (id, subject, time) = (f.next()?, f.next()?, f.next()?);
+            Some((id.to_string(), subject.to_string(), time.trim().parse().unwrap_or(0)))
+        })
+        .collect())
+}
+
+fn to_stash((id, subject, time): &(String, String, i64), files: Vec<ChangedPath>) -> Stash {
+    let (branch, name) = parse_stash_subject(subject);
+    Stash { id: id.clone(), name, branch, time: *time, files }
+}
+
+#[cfg(test)]
 pub fn stashes(project: &Project) -> Result<Vec<Stash>, String> {
-    let out = read_ok(project, &["stash", "list", "--format=%H%x1f%gs%x1f%cr"], "Couldn't read your stashes.")?;
-    let mut list = vec![];
-    for line in out.lines().filter(|l| !l.is_empty()) {
-        let mut f = line.splitn(3, '\u{1f}');
-        let (Some(id), Some(subject), Some(when)) = (f.next(), f.next(), f.next()) else { continue };
-        let (branch, name) = parse_stash_subject(subject);
-        let files = stash_files(project, id).unwrap_or_default();
-        list.push(Stash { id: id.into(), name, branch, when: when.into(), files });
+    Ok(stashes_page(project, 0, usize::MAX)?.stashes)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashPage {
+    pub stashes: Vec<Stash>,
+    /// How many stashes there are in all.
+    pub total: usize,
+}
+
+/// `limit` stashes from `skip` on. Reading a stash's files is one Git call each, so a page's
+/// stashes are read side by side, and each only once (see `STASH_FILES`).
+pub fn stashes_page(project: &Project, skip: usize, limit: usize) -> Result<StashPage, String> {
+    let list = stash_list(project)?;
+    let total = list.len();
+    let page: Vec<_> = list.into_iter().skip(skip).take(limit).collect();
+    let mut files: Vec<Vec<ChangedPath>> = vec![vec![]; page.len()];
+    for (chunk, out) in page.chunks(8).zip(files.chunks_mut(8)) {
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = chunk.iter().map(|(id, _, _)| s.spawn(move || stash_files(project, id).unwrap_or_default())).collect();
+            for (slot, job) in out.iter_mut().zip(jobs) {
+                *slot = job.join().unwrap_or_default();
+            }
+        });
     }
-    Ok(list)
+    let stashes = page.iter().zip(files).map(|(entry, files)| to_stash(entry, files)).collect();
+    Ok(StashPage { stashes, total })
 }
 
 /// `stash@{n}` for a stash id, looked up right before use.
@@ -945,7 +1289,7 @@ pub fn stash_push(log: &Log, project: &Project, name: &str, paths: Option<Vec<St
     let paths = match paths {
         Some(p) => {
             check_paths(&p)?;
-            Some(with_renames(project, &p)?)
+            Some(with_renames(project, &p, |_| true)?)
         }
         None => None,
     };
@@ -953,6 +1297,24 @@ pub fn stash_push(log: &Log, project: &Project, name: &str, paths: Option<Vec<St
         return Err("There are no changes to stash.".into());
     }
     ensure_editor_closed(project, "stash changes")?;
+    // Git only stashes a path it finds in the index or on disk. A ticked rename's old name is in
+    // neither, so the rename is unticked first: the old name is back in the index as deleted, and
+    // both halves are stashed together. A stash doesn't keep what was ticked anyway.
+    if let Some(paths) = &paths
+        && has_head(project)
+    {
+        let renamed: Vec<String> = changes(project)?
+            .into_iter()
+            .filter(|f| f.kind == "R" && paths.contains(&f.path))
+            .filter_map(|f| f.orig_path.filter(|o| !in_index(project, o)).map(|o| [f.path, o]))
+            .flatten()
+            .collect();
+        if !renamed.is_empty() {
+            let mut args = vec!["restore", "--staged", "--"];
+            args.extend(renamed.iter().map(String::as_str));
+            run_ok(log, project, &args, "Couldn't prepare the renamed files for stashing.")?;
+        }
+    }
     let before = stash_ids(project)?.len();
     let branch = current_branch(project)?;
     let name = if name.trim().is_empty() { format!("Changes on {branch}") } else { name.trim().to_string() };
@@ -973,7 +1335,8 @@ pub fn stash_push(log: &Log, project: &Project, name: &str, paths: Option<Vec<St
 
 pub fn stash_pop(log: &Log, project: &Project, id: &str) -> Result<(), String> {
     ensure_idle(project)?;
-    let stash = stashes(project)?.into_iter().find(|s| s.id == id).ok_or("That stash doesn't exist anymore.")?;
+    let entry = stash_list(project)?.into_iter().find(|s| s.0 == id).ok_or("That stash doesn't exist anymore.")?;
+    let stash = to_stash(&entry, vec![]);
     let files = stash_files(project, id)?;
     let touched: Vec<&str> = files.iter().flat_map(|f| std::iter::once(f.path.as_str()).chain(f.orig_path.as_deref())).collect();
 
@@ -1025,32 +1388,159 @@ pub fn stash_drop(log: &Log, project: &Project, id: &str) -> Result<(), String> 
 
 // ---------- History ----------
 
+/// A commit in the History tab. Times are seconds since 1970, so the page shows them the same
+/// way everywhere.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    /// Short hash.
+    pub hash: String,
+    pub full: String,
+    pub author: String,
+    pub email: String,
+    /// When it was committed here. Git lists commits in this order; a rebase changes it, so
+    /// showing this keeps the list in order.
+    pub time: i64,
+    /// When it was first written.
+    pub authored: i64,
+    pub merge: bool,
+    pub subject: String,
+    #[serde(skip)]
+    pub body: String,
+}
+
+const LOG_FORMAT: &str = "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ct%x1f%at%x1f%P%x1f%s%x1f%x1e";
+const LOG_FORMAT_BODY: &str = "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%ct%x1f%at%x1f%P%x1f%s%x1f%b%x1e";
+
+fn parse_entries(out: &str) -> Vec<LogEntry> {
+    out.split('\u{1e}')
+        .filter_map(|rec| {
+            let mut f = rec.trim_start_matches(['\n', '\r']).splitn(9, '\u{1f}');
+            let full = f.next()?.trim().to_string();
+            if full.is_empty() {
+                return None;
+            }
+            let hash = f.next()?.into();
+            let author = f.next()?.into();
+            let email = f.next()?.into();
+            let time = f.next()?.parse().unwrap_or(0);
+            let authored = f.next()?.parse().unwrap_or(0);
+            let merge = f.next()?.split_whitespace().count() > 1;
+            let subject = f.next()?.into();
+            let body = f.next().unwrap_or("").trim().to_string();
+            Some(LogEntry { hash, full, author, email, time, authored, merge, subject, body })
+        })
+        .collect()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
-    pub commits: Vec<Commit>,
-    /// Hashes of the commits that aren't on the server yet.
+    pub commits: Vec<LogEntry>,
+    /// Full hashes of the commits that aren't on the server yet.
     pub unpushed: Vec<String>,
+    /// There are more commits after these.
+    pub more: bool,
+    /// Full hashes of this branch's own commits (not on the base branch), newest first: the
+    /// ones whose history can change. Empty on the base branch.
+    pub own: Vec<String>,
+    /// Full hashes of this branch's commits that are on the base branch already as copies
+    /// (merged with "Rebase and merge"). They can't change; updating drops them.
+    pub landed: Vec<String>,
 }
 
+#[cfg(test)]
 pub fn history(project: &Project, limit: usize) -> Result<History, String> {
-    if !has_head(project) {
-        return Ok(History { commits: vec![], unpushed: vec![] });
+    history_page(project, 0, limit, "", None)
+}
+
+type FullLog = std::sync::Arc<Vec<LogEntry>>;
+
+/// Whole histories for searching and for a file's history, kept while HEAD stays the same.
+/// A search then needs no Git call per key press, and a file's history none per page.
+static LOG_CACHE: Mutex<Vec<(String, FullLog)>> = Mutex::new(vec![]);
+
+fn full_log(project: &Project, head: &str, path: Option<&str>) -> Result<FullLog, String> {
+    let key = format!("{}\u{1f}{head}\u{1f}{}", project.root.display(), path.unwrap_or(""));
+    if let Some((_, hit)) = LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
+        return Ok(hit.clone());
     }
-    let n = format!("-n{}", limit.clamp(1, 1000));
-    let commits = Commit::parse_log(&read_ok(project, &["log", &n, Commit::FORMAT, "HEAD", "--"], "Couldn't read the history.")?);
-    // Mid-rebase there's no branch, so nothing counts as unpushed.
-    let unpushed = match current_branch(project) {
-        Ok(branch) => {
-            let mut args = vec!["log".to_string(), n, "--format=%h".into()];
-            args.extend(unpushed_revs(project, &branch));
-            args.push("--".into());
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            read_ok(project, &args, "Couldn't read the history.")?.lines().map(str::to_string).collect()
+    let mut args = vec!["-c", "core.quotePath=false", "log", LOG_FORMAT_BODY, "HEAD"];
+    // A file's history follows it through renames, like a moved asset. `--skip` doesn't work
+    // together with `--follow`, so the whole list is read once and kept.
+    match path {
+        Some(path) => args.extend(["--follow", "--", path]),
+        None => args.push("--"),
+    }
+    let entries: FullLog = std::sync::Arc::new(parse_entries(&read_ok(project, &args, "Couldn't read the history.")?));
+    let mut cache = LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.insert(0, (key, entries.clone()));
+    cache.truncate(4);
+    Ok(entries)
+}
+
+/// Every word of the search is somewhere in the message or the author, or the search is the
+/// start of the commit's hash. Case doesn't matter.
+pub fn matches_search(c: &LogEntry, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    if q.len() >= 4 && q.bytes().all(|b| b.is_ascii_hexdigit()) && c.full.starts_with(&q) {
+        return true;
+    }
+    let text = format!("{}\n{}\n{}\n{}", c.subject, c.body, c.author, c.email).to_lowercase();
+    q.split_whitespace().all(|w| text.contains(w))
+}
+
+/// Full hashes of the commits here that aren't on the server yet, newest first. Mid-rebase
+/// there's no branch, so nothing counts as unpushed.
+fn unpushed_hashes(project: &Project) -> Result<Vec<String>, String> {
+    let Ok(branch) = current_branch(project) else { return Ok(vec![]) };
+    let mut args = vec!["rev-list".to_string(), "--max-count=1000".into()];
+    args.extend(unpushed_revs(project, &branch));
+    args.push("--".into());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Ok(read_ok(project, &args, "Couldn't read the history.")?.lines().map(str::to_string).collect())
+}
+
+/// `limit` commits from `skip` on, newest first. `query` keeps only commits that match the
+/// search, and `path` only those that changed that file.
+pub fn history_page(project: &Project, skip: usize, limit: usize, query: &str, path: Option<&str>) -> Result<History, String> {
+    if let Some(path) = path {
+        check_paths(&[path.to_string()])?;
+    }
+    let head = read(project, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    if !head.ok {
+        return Ok(History { commits: vec![], unpushed: vec![], more: false, own: vec![], landed: vec![] });
+    }
+    let limit = limit.clamp(1, 1000);
+    let page = |list: Vec<LogEntry>| {
+        let mut list = list;
+        let more = list.len() > limit;
+        list.truncate(limit);
+        for c in &mut list {
+            c.body.clear();
         }
-        Err(_) => vec![],
+        (list, more)
     };
-    Ok(History { commits, unpushed })
+    std::thread::scope(|s| {
+        let unpushed = s.spawn(|| unpushed_hashes(project));
+        let own = s.spawn(|| crate::rewrite::own_hashes(project));
+        let landed = s.spawn(|| crate::rewrite::landed(project));
+        let (commits, more) = if query.trim().is_empty() && path.is_none() {
+            let n = format!("-n{}", limit + 1);
+            let skip = format!("--skip={skip}");
+            page(parse_entries(&read_ok(project, &["log", LOG_FORMAT, &skip, &n, "HEAD", "--"], "Couldn't read the history.")?))
+        } else {
+            let all = full_log(project, head.stdout.trim(), path)?;
+            page(all.iter().filter(|c| matches_search(c, query)).skip(skip).take(limit + 1).cloned().collect())
+        };
+        let unpushed = unpushed.join().map_err(|_| "Couldn't read the history.".to_string())??;
+        let own = own.join().unwrap_or_default();
+        let landed = landed.join().unwrap_or_default().into_iter().collect();
+        Ok(History { commits, unpushed, more, own, landed })
+    })
 }
 
 /// The last few commits that changed `path`, newest first. Renames aren't followed: on a big
@@ -1064,7 +1554,7 @@ pub fn file_history(project: &Project, path: &str) -> Result<Vec<Commit>, String
     Ok(Commit::parse_log(&out))
 }
 
-fn check_hash(hash: &str) -> Result<(), String> {
+pub(crate) fn check_hash(hash: &str) -> Result<(), String> {
     if hash.len() < 4 || hash.len() > 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("That isn't a commit.".into());
     }
@@ -1087,10 +1577,16 @@ pub fn commit_details(project: &Project, hash: &str) -> Result<CommitDetails, St
     Ok(CommitDetails { body: body.trim().into(), files: parse_name_status(&files) })
 }
 
+#[cfg(test)]
 pub fn commit_diff(project: &Project, hash: &str, path: &str) -> Result<Diff, String> {
+    commit_diff_with(project, hash, path, None)
+}
+
+/// `binary`: what the page knows already, which saves asking Git LFS about the file.
+pub fn commit_diff_with(project: &Project, hash: &str, path: &str, binary: Option<bool>) -> Result<Diff, String> {
     check_hash(hash)?;
     check_paths(&[path.to_string()])?;
-    if is_binary_path(project, path) {
+    if binary == Some(true) || is_binary_path(project, path) {
         return Ok(Diff { binary: true, ..Default::default() });
     }
     let out = read_raw(project, &["-c", "core.quotePath=false", "show", "--format=", "--no-color", "--no-ext-diff", "-M", "-m", "--first-parent", hash, "--", path], "Couldn't compare the file.")?;
@@ -1112,20 +1608,27 @@ pub fn remove_index_lock(project: &Project) -> Result<(), String> {
     std::fs::remove_file(&lock).map_err(|e| format!("Couldn't remove {}: {e}", lock.display()))
 }
 
-// ---------- Locks (read only) ----------
+// ---------- Locks (listing; locking and unlocking are in locks.rs) ----------
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Lock {
+    pub id: String,
     pub path: String,
     pub owner: String,
     pub mine: bool,
+    /// When it was locked, as the server wrote it (RFC 3339).
+    pub locked_at: String,
 }
 
 #[derive(Deserialize)]
-struct RawLock {
+pub(crate) struct RawLock {
+    #[serde(default)]
+    id: String,
     path: String,
     owner: Option<RawOwner>,
+    #[serde(default)]
+    locked_at: String,
 }
 
 #[derive(Deserialize)]
@@ -1141,8 +1644,8 @@ struct Verified {
     theirs: Vec<RawLock>,
 }
 
-fn to_lock(raw: RawLock, mine: bool) -> Lock {
-    Lock { path: raw.path, owner: raw.owner.map(|o| o.name).unwrap_or_default(), mine }
+pub(crate) fn to_lock(raw: RawLock, mine: bool) -> Lock {
+    Lock { id: raw.id, path: raw.path, owner: raw.owner.map(|o| o.name).unwrap_or_default(), mine, locked_at: raw.locked_at }
 }
 
 pub fn parse_verified_locks(json: &str) -> Result<Vec<Lock>, String> {
@@ -1150,43 +1653,40 @@ pub fn parse_verified_locks(json: &str) -> Result<Vec<Lock>, String> {
     Ok(v.ours.into_iter().map(|l| to_lock(l, true)).chain(v.theirs.into_iter().map(|l| to_lock(l, false))).collect())
 }
 
+/// On GitHub straight from its LFS lock API, elsewhere through `git lfs locks`.
 fn locks_within(project: &Project, secs: u64) -> Result<Vec<Lock>, String> {
-    let out = proc::run_timeout("git", &["lfs", "locks", "--verify", "--json"], Some(&project.root), secs)?;
-    if !out.ok {
-        return Err(format!("Couldn't read the file locks.\n\n{}", out.message()));
-    }
-    parse_verified_locks(&out.stdout)
+    crate::locks::list(project, secs)
 }
 
-/// Who has which files locked on the server. Shown next to changed files; locking itself
-/// happens in Unreal.
+/// Who has which files locked on the server, for the Locks tab and the marks next to changed
+/// files.
 pub fn locks(project: &Project) -> Result<Vec<Lock>, String> {
     locks_within(project, 60)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn sh(dir: &Path, args: &[&str]) -> String {
+    pub(crate) fn sh(dir: &Path, args: &[&str]) -> String {
         let out = proc::run("git", args, Some(dir)).unwrap();
         assert!(out.ok, "git {args:?} failed: {}", out.message());
         out.stdout
     }
 
-    fn write(dir: &Path, file: &str, content: &[u8]) {
+    pub(crate) fn write(dir: &Path, file: &str, content: &[u8]) {
         let path = dir.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     }
 
-    fn configure(dir: &Path) {
+    pub(crate) fn configure(dir: &Path) {
         sh(dir, &["config", "user.name", "Test"]);
         sh(dir, &["config", "user.email", "test@example.com"]);
         sh(dir, &["config", "core.autocrlf", "false"]);
     }
 
-    fn temp(name: &str) -> PathBuf {
+    pub(crate) fn temp(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("ue-dev-hub-gitui-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -1199,7 +1699,7 @@ mod tests {
     }
 
     /// An origin with `develop` and `feat/x`, and a clone on `feat/x`. Returns the clone.
-    fn scenario(name: &str) -> PathBuf {
+    pub(crate) fn scenario(name: &str) -> PathBuf {
         scenario_in(name, "")
     }
 
@@ -1225,7 +1725,7 @@ mod tests {
         work
     }
 
-    fn project(dir: &Path) -> Project {
+    pub(crate) fn project(dir: &Path) -> Project {
         Project::load(dir).unwrap()
     }
 
@@ -1239,7 +1739,7 @@ mod tests {
     }
 
     /// Another clone of the scenario's origin, on `branch`.
-    fn other_clone(work: &Path, name: &str, branch: &str) -> PathBuf {
+    pub(crate) fn other_clone(work: &Path, name: &str, branch: &str) -> PathBuf {
         let root = work.parent().unwrap();
         sh(root, &["clone", "-q", "-c", "core.autocrlf=false", "-b", branch, root.join("origin.git").to_str().unwrap(), name]);
         let dir = root.join(name);
@@ -1247,14 +1747,14 @@ mod tests {
         dir
     }
 
-    fn commit_file(log: &Log, p: &Project, file: &str, content: &[u8]) -> String {
+    pub(crate) fn commit_file(log: &Log, p: &Project, file: &str, content: &[u8]) -> String {
         write(&p.root, file, content);
         stage(log, p, &[file.into()]).unwrap();
         commit_ticked(log, p, &format!("Change {file}"), "").unwrap()
     }
 
     /// Keeps discarded files in a folder next to the repo instead of the trash.
-    fn keep_in(dir: PathBuf) -> impl Fn(&Path) -> Result<(), String> {
+    pub(crate) fn keep_in(dir: PathBuf) -> impl Fn(&Path) -> Result<(), String> {
         move |p: &Path| {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::rename(p, dir.join(p.file_name().unwrap())).map_err(|e| e.to_string())
@@ -1342,8 +1842,8 @@ mod tests {
                        "theirs":[{"id":"2","path":"Content/B.umap","owner":{"name":"priya"},"locked_at":"2026-01-01T00:00:00Z"}]}"#;
         let locks = parse_verified_locks(json).unwrap();
         assert_eq!(locks, vec![
-            Lock { path: "Content/A.uasset".into(), owner: "jonas".into(), mine: true },
-            Lock { path: "Content/B.umap".into(), owner: "priya".into(), mine: false },
+            Lock { id: "1".into(), path: "Content/A.uasset".into(), owner: "jonas".into(), mine: true, locked_at: "2026-01-01T00:00:00Z".into() },
+            Lock { id: "2".into(), path: "Content/B.umap".into(), owner: "priya".into(), mine: false, locked_at: "2026-01-01T00:00:00Z".into() },
         ]);
     }
 
@@ -1434,6 +1934,35 @@ mod tests {
     }
 
     #[test]
+    fn ticks_a_staged_rename_again_by_its_new_name() {
+        // Like "Include all" after `git mv`: the page sends the new name; the old one is already
+        // gone from the disk and the index, and must not be handed to Git.
+        let work = scenario("rename-again");
+        let p = project(&work);
+        let log = Log::default();
+        sh(&work, &["mv", "Content/Map.umap", "Content/Renamed.umap"]);
+        stage(&log, &p, &["Content/Renamed.umap".into(), "Notes.txt".into()]).unwrap();
+        let r = changes(&p).unwrap();
+        let renamed = r.iter().find(|f| f.path == "Content/Renamed.umap").unwrap();
+        assert!(renamed.kind == "R" && renamed.staged && !renamed.unstaged, "{r:?}");
+        // Unticking it still brings the old file back into the index.
+        unstage(&log, &p, &["Content/Renamed.umap".into()]).unwrap();
+        assert!(staged_paths(&p).iter().all(|x| x != "Content/Map.umap" && x != "Content/Renamed.umap"), "{:?}", changes(&p).unwrap());
+    }
+
+    #[test]
+    fn stashes_a_staged_rename_as_a_whole() {
+        let work = scenario("rename-stash");
+        let p = project(&work);
+        let log = Log::default();
+        sh(&work, &["mv", "Content/Map.umap", "Content/Renamed.umap"]);
+        stash_push(&log, &p, "Rename", Some(vec!["Content/Renamed.umap".into()])).unwrap();
+        let left = changes(&p).unwrap();
+        assert!(!left.iter().any(|f| f.path.starts_with("Content/")), "{left:?}");
+        assert!(work.join("Content/Map.umap").is_file() && !work.join("Content/Renamed.umap").exists());
+    }
+
+    #[test]
     fn shows_a_staged_deletion() {
         let work = scenario("deletion");
         let p = project(&work);
@@ -1497,7 +2026,7 @@ mod tests {
         let o = overview(&p).unwrap();
         assert_eq!(o.ahead, 1);
         assert!(o.on_server);
-        assert_eq!(history(&p, 10).unwrap().unpushed, vec![hash]);
+        assert_eq!(history(&p, 10).unwrap().unpushed, vec![sh(&work, &["rev-parse", &hash])]);
 
         sh(&work, &["switch", "-q", "develop"]);
         write(&work, "Notes.txt", b"on develop\n");
@@ -1849,7 +2378,7 @@ mod tests {
         let log = Log::default();
         write(&work, "Content/Map.umap", &[7]);
         stage(&log, &p, &["Content/Map.umap".into()]).unwrap();
-        let lock = |mine| move |_: &Project| Ok(vec![Lock { path: "Content/Map.umap".into(), owner: "sam".into(), mine }]);
+        let lock = |mine| move |_: &Project| Ok(vec![Lock { id: "7".into(), path: "Content/Map.umap".into(), owner: "sam".into(), mine, locked_at: String::new() }]);
         let before = sh(&work, &["rev-parse", "HEAD"]);
         let err = commit_with(&log, &p, "Map", "", &ticked(&p), lock(false)).unwrap_err();
         assert!(err.contains("locked by sam"), "{err}");
@@ -1866,7 +2395,7 @@ mod tests {
         let hash = commit_file(&log, &p, "HEAD", b"not a revision\n");
         assert_eq!(overview(&p).unwrap().ahead, 1);
         let h = history(&p, 10).unwrap();
-        assert_eq!((h.commits.len(), h.unpushed.clone()), (2, vec![hash.clone()]));
+        assert_eq!((h.commits.len(), h.unpushed.clone()), (2, vec![sh(&work, &["rev-parse", &hash])]));
         assert_eq!(commit_details(&p, &hash).unwrap().files[0].path, "HEAD");
         assert_eq!(file_history(&p, "HEAD").unwrap().len(), 1);
         assert_eq!(push(&log, &p).unwrap().commits, 1);
@@ -1956,4 +2485,178 @@ mod tests {
         stash_pop(&log, &p, &id).unwrap();
         assert_eq!(std::fs::read_to_string(work.join("Notes.txt")).unwrap(), "stashed\n");
     }
+    #[test]
+    fn pages_searches_and_follows_files_through_the_history() {
+        let work = scenario("paging");
+        let p = project(&work);
+        let log = Log::default();
+        for i in 0..5 {
+            commit_file(&log, &p, "Notes.txt", format!("version {i}\n").as_bytes());
+        }
+        let all = history_page(&p, 0, 100, "", None).unwrap();
+        assert_eq!(all.commits.len(), 6);
+        assert!(!all.more);
+        assert_eq!(all.unpushed.len(), 5);
+        let first = history_page(&p, 0, 2, "", None).unwrap();
+        let second = history_page(&p, 2, 2, "", None).unwrap();
+        assert!(first.more && second.more);
+        assert_eq!(first.commits[1].full, all.commits[1].full);
+        assert_eq!(second.commits[0].full, all.commits[2].full);
+        assert!(all.commits.windows(2).all(|w| w[0].time >= w[1].time));
+
+        // Searching looks at the message, the author and the hash, by every word.
+        sh(&work, &["commit", "-q", "--allow-empty", "-m", "Fix the save menu", "-m", "Crashed on quit."]);
+        assert_eq!(history_page(&p, 0, 100, "save FIX", None).unwrap().commits.len(), 1);
+        assert_eq!(history_page(&p, 0, 100, "crashed", None).unwrap().commits.len(), 1);
+        assert_eq!(history_page(&p, 0, 100, "save nothing", None).unwrap().commits.len(), 0);
+        let full = sh(&work, &["rev-parse", "HEAD"]);
+        let hit = history_page(&p, 0, 100, &full[..7], None).unwrap();
+        assert_eq!(hit.commits[0].full, full);
+        assert!(hit.commits[0].body.is_empty(), "bodies aren't sent to the page");
+        let paged = history_page(&p, 1, 2, "change", None).unwrap();
+        assert_eq!((paged.commits.len(), paged.more), (2, true));
+
+        // A file's history follows it through a rename.
+        sh(&work, &["mv", "Notes.txt", "Moved.txt"]);
+        sh(&work, &["commit", "-qm", "Move notes"]);
+        let moved = history_page(&p, 0, 100, "", Some("Moved.txt")).unwrap();
+        assert_eq!(moved.commits.len(), 7, "{:?}", moved.commits.iter().map(|c| &c.subject).collect::<Vec<_>>());
+        assert_eq!(history_page(&p, 0, 100, "version", Some("Moved.txt")).unwrap().commits.len(), 0);
+        assert!(history_page(&p, 0, 100, "", Some("../x")).is_err());
+    }
+
+    #[test]
+    fn diffs_from_the_list_need_fewer_questions_but_say_the_same() {
+        let work = scenario("hints");
+        let p = project(&work);
+        write(&work, "Notes.txt", b"changed\n");
+        write(&work, "New.txt", b"brand new\n");
+        let hint = |binary, untracked| Some(DiffHint { binary, untracked });
+        assert_eq!(diff_with(&p, "Notes.txt", hint(false, false)).unwrap().text, diff(&p, "Notes.txt").unwrap().text);
+        assert!(diff_with(&p, "New.txt", hint(false, true)).unwrap().text.contains("+brand new"));
+        assert!(diff_with(&p, "Content/Map.umap", hint(true, false)).unwrap().binary);
+        assert!(diff_with(&p, "../x", hint(false, false)).is_err());
+        let page = stashes_page(&p, 0, 1).unwrap();
+        assert_eq!((page.total, page.stashes.len()), (0, 0));
+    }
+
+    #[test]
+    fn pushes_up_to_a_commit_and_says_what_it_takes_off_the_server() {
+        let work = scenario("pushupto");
+        let p = project(&work);
+        let log = Log::default();
+        // feat/x is on the server at "Initial". Three new commits: A, B, C.
+        let a = commit_file(&log, &p, "A.txt", b"a\n");
+        let b = commit_file(&log, &p, "B.txt", b"b\n");
+        commit_file(&log, &p, "C.txt", b"c\n");
+        let server = |w: &Path| sh(w, &["ls-remote", "origin", "refs/heads/feat/x"]).split('\t').next().unwrap().to_string();
+        let full = |h: &str| sh(&work, &["rev-parse", h]);
+
+        let plan = push_plan(&log, &p, &b).unwrap();
+        assert_eq!((plan.publish, plan.commits, plan.removes, plan.stay_local), (false, 2, 0, 1));
+        assert_eq!(push_up_to(&log, &p, &b, plan.server.as_deref()).unwrap().commits, 2);
+        assert_eq!(server(&work), full(&b));
+        assert_eq!(overview(&p).unwrap().ahead, 1);
+
+        // Back to A: the server loses B, which stays here.
+        let plan = push_plan(&log, &p, &a).unwrap();
+        assert_eq!((plan.commits, plan.removes, plan.foreign), (0, 1, 0));
+        push_up_to(&log, &p, &a, plan.server.as_deref()).unwrap();
+        assert_eq!(server(&work), full(&a));
+        assert!(work.join("B.txt").exists());
+
+        // The server moved since the plan: nothing is pushed.
+        let plan = push_plan(&log, &p, &b).unwrap();
+        let other = other_clone(&work, "mate", "feat/x");
+        write(&other, "Mate.txt", b"mine\n");
+        sh(&other, &["add", "-A"]);
+        sh(&other, &["commit", "-qm", "Teammate's work"]);
+        sh(&other, &["push", "-q", "origin", "feat/x"]);
+        let theirs = server(&work);
+        assert!(push_up_to(&log, &p, &b, plan.server.as_deref()).unwrap_err().contains("changed since"));
+        // And a teammate's commit is never taken off the server.
+        let plan = push_plan(&log, &p, &a).unwrap();
+        assert_eq!(plan.foreign, 1);
+        assert!(push_up_to(&log, &p, &a, plan.server.as_deref()).unwrap_err().contains("blocked"));
+        assert_eq!(server(&work), theirs);
+        assert!(push_plan(&log, &p, "0000000").is_err());
+    }
+
+    #[test]
+    fn publishes_a_new_branch_only_up_to_a_commit() {
+        let work = scenario("publishupto");
+        let p = project(&work);
+        let log = Log::default();
+        sh(&work, &["switch", "-q", "-c", "feat/new"]);
+        let a = commit_file(&log, &p, "A.txt", b"a\n");
+        commit_file(&log, &p, "B.txt", b"b\n");
+        let plan = push_plan(&log, &p, &a).unwrap();
+        assert_eq!((plan.publish, plan.commits, plan.stay_local), (true, 1, 1));
+        assert!(push_up_to(&log, &p, &a, None).unwrap().published);
+        assert_eq!(sh(&work, &["ls-remote", "origin", "refs/heads/feat/new"]).split('\t').next().unwrap(), sh(&work, &["rev-parse", &a]));
+        let o = overview(&p).unwrap();
+        assert!(o.on_server);
+        assert_eq!(o.ahead, 1);
+        assert_eq!(sh(&work, &["rev-parse", "--abbrev-ref", "feat/new@{upstream}"]), "origin/feat/new");
+    }
+
+    #[test]
+    fn checks_out_an_older_commit_and_goes_back() {
+        let work = scenario("detach");
+        let p = project(&work);
+        let log = Log::default();
+        let old = sh(&work, &["rev-parse", "HEAD"]);
+        commit_file(&log, &p, "New.txt", b"new\n");
+        write(&work, "Notes.txt", b"changed\n");
+        assert!(checkout_commit(&log, &p, &old, None).unwrap_err().contains("uncommitted"));
+        discard_with(&log, &p, "Notes.txt", keep_in(work.parent().unwrap().join("kept"))).unwrap();
+
+        assert!(checkout_commit(&log, &p, "0123456789", Some(1)).is_err());
+        checkout_commit(&log, &p, &old[..9], None).unwrap();
+        assert!(!work.join("New.txt").exists());
+        let o = overview(&p).unwrap();
+        let d = o.detached.unwrap();
+        assert_eq!((d.full.as_str(), d.back_to.as_deref(), o.branch.as_str()), (old.as_str(), Some("feat/x"), "feat/x"));
+        assert!(history(&p, 10).is_ok());
+        // Nothing can be committed or pushed onto an older version.
+        write(&work, "Notes.txt", b"on an old version\n");
+        stage(&log, &p, &["Notes.txt".into()]).unwrap();
+        assert!(commit_ticked(&log, &p, "No", "").is_err());
+        assert!(push(&log, &p).is_err());
+        assert!(leave_detached(&log, &p).unwrap_err().contains("uncommitted"));
+        discard_with(&log, &p, "Notes.txt", keep_in(work.parent().unwrap().join("kept2"))).unwrap();
+
+        // Another old commit from there still goes back to feat/x.
+        checkout_commit(&log, &p, &old, None).unwrap();
+        leave_detached(&log, &p).unwrap();
+        assert!(work.join("New.txt").exists());
+        assert!(overview(&p).unwrap().detached.is_none());
+        assert!(leave_detached(&log, &p).is_err());
+    }
+
+    #[test]
+    fn renames_the_branch_and_keeps_its_restore_points() {
+        let work = scenario("branchrename");
+        let p = project(&work);
+        let log = Log::default();
+        commit_file(&log, &p, "A.txt", b"a\n");
+        commit_file(&log, &p, "B.txt", b"b\n");
+        let own = crate::rewrite::own_hashes(&p);
+        crate::rewrite::reword(&log, &p, &own[0], "Renamed B", "").unwrap();
+        assert!(rename_branch(&log, &p, "feat/x").unwrap_err().contains("already"));
+        assert!(rename_branch(&log, &p, "bad name").is_err());
+        assert!(rename_branch(&log, &p, "develop").is_err());
+        let r = rename_branch(&log, &p, "feat/better-name").unwrap();
+        assert!(r.old_on_server);
+        assert_eq!(current_branch(&p).unwrap(), "feat/better-name");
+        let points = crate::rewrite::restore_points(&p).unwrap();
+        assert!(points[0].label.contains("editing the message"), "{points:?}");
+        // Push puts it on the server under the new name; the old name stays there.
+        assert!(push(&log, &p).unwrap().published);
+        assert!(sh(&work, &["ls-remote", "origin", "refs/heads/feat/better-name"]).contains("feat/better-name"));
+        assert!(sh(&work, &["ls-remote", "origin", "refs/heads/feat/x"]).contains("feat/x"));
+        sh(&work, &["switch", "-q", "develop"]);
+        assert!(rename_branch(&log, &p, "dev2").is_err());
+    }
+
 }
