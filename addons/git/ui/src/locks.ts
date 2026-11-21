@@ -936,6 +936,16 @@ function filterSide() {
   );
 }
 
+/// A branch name that wraps readably in the narrow column: only after "/" or "-", with the
+/// prefix (like "feat/") dimmed so each entry starts out clearly.
+function branchLabel(name: string, base: boolean) {
+  const slash = name.indexOf("/");
+  const prefix = slash > 0 ? name.slice(0, slash + 1) : "";
+  const rest = name.slice(prefix.length);
+  const pieces = rest.split(/(?<=[-/_])/).flatMap((p, i) => (i ? [h("wbr", {}), p] : [p]));
+  return h("span", { class: "grow branch-name" }, prefix && h("span", { class: "branch-prefix" }, prefix), h("wbr", {}), ...pieces, base && h("span", { class: "branch-base" }, "base"));
+}
+
 /// The branches to compare with: a search box and the list, under the flag.
 function branchMenu() {
   const base = page.branches()[0] ?? "";
@@ -976,7 +986,7 @@ function branchMenu() {
         h(
           "button",
           { class: `branch-opt ${b === branch() ? "on" : ""}`, title: b, onclick: () => choose(b) },
-          h("span", { class: "grow branch-name" }, b, b === base && h("span", { class: "muted" }, " · base")),
+          branchLabel(b, b === base),
           b === branch() && icon("check", 13),
         ),
       ),
