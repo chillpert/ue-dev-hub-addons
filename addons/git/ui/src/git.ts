@@ -46,6 +46,10 @@ const g = {
   closedDirs: new Set<string>(),
   selDir: null as string | null,
   lastTick: null as string | null,
+  /// Changed files picked with Ctrl and Shift, for doing something to all of them at once, and
+  /// the one a Shift range starts from.
+  picks: [] as string[],
+  pickFrom: null as string | null,
   /// Commits picked with Ctrl and Shift, and the one a Shift range starts from.
   picked: [] as string[],
   anchor: null as string | null,
@@ -95,6 +99,8 @@ export function resetGit() {
     closedDirs: new Set<string>(),
     selDir: null,
     lastTick: null,
+    picks: [],
+    pickFrom: null,
     picked: [],
     anchor: null,
     undoOffer: null,
@@ -1231,14 +1237,11 @@ function fileParts(f: FileChange) {
   const isNew = f.kind === "U" || (f.kind === "A" && !f.origPath);
   const props = {
     onmouseenter: () => prefetchDiff(f),
-    onclick: () => {
-      g.sel = f.path;
-      g.selDir = null;
-      loadSelected();
-      rerender();
-    },
+    onclick: (e: MouseEvent) => pickFile(e, f.path),
     oncontextmenu: (e: MouseEvent) =>
-      menu(e, [
+      picks().length > 1 && picks().some((p) => p.path === f.path)
+        ? menu(e, picksMenu())
+        : menu(e, [
         { label: f.staged && !mixed ? "Leave out of the commit" : "Include in the commit", disabled: blocked() || untickable(f), onClick: () => setStaged([f.path], !f.staged || mixed) },
         "separator",
         ...lockEntries(f.path),
@@ -1272,7 +1275,7 @@ function fileParts(f: FileChange) {
 
 function fileRow(f: FileChange) {
   const { props, checkbox, trash } = fileParts(f);
-  return h("div", { class: `file-row ${g.sel === f.path && !g.selDir ? "on" : ""}`, ...props }, checkbox, kindBadge(f.kind), nameCell(f.path), lockBadge(f.path), trash);
+  return h("div", { class: `file-row ${isPicked(f.path) ? "on" : ""}`, ...props }, checkbox, kindBadge(f.kind), nameCell(f.path), lockBadge(f.path), trash);
 }
 
 /// A file in the tree: one line, its checkbox in the column at the left, the rest indented.
@@ -1280,7 +1283,7 @@ function treeFileRow(f: FileChange, depth: number) {
   const { props, checkbox, trash } = fileParts(f);
   return h(
     "div",
-    { class: `tree-row ${g.sel === f.path && !g.selDir ? "on" : ""}`, title: `${f.path} · ${changeWords(f)}`, ...props },
+    { class: `tree-row ${isPicked(f.path) ? "on" : ""}`, title: `${f.path} · ${changeWords(f)}`, ...props },
     checkbox,
     h("span", { class: "tree-indent", style: `width: ${depth * TREE_INDENT}px` }),
     h("span", { class: "tree-chev" }),
@@ -1557,6 +1560,99 @@ function commitBox(o: GitOverview) {
 }
 
 /// The file list's rows, as a list or as folders. Also notes the order they're shown in.
+// ---------- Several changed files at once ----------
+
+/// The changed files picked with Ctrl or Shift, still in the list.
+const picks = (): FileChange[] => g.overview?.files.filter((f) => g.picks.includes(f.path)) ?? [];
+const isPicked = (path: string) => (g.picks.length > 1 ? g.picks.includes(path) : g.sel === path && !g.selDir);
+
+/// A plain click shows one file. Ctrl+click adds or removes files, Shift+click picks a range, so
+/// several can be discarded, stashed or ticked together.
+function pickFile(e: MouseEvent, path: string) {
+  if (e.ctrlKey || e.metaKey) {
+    const base = g.picks.length ? g.picks : g.sel ? [g.sel] : [];
+    g.picks = base.includes(path) ? base.filter((p) => p !== path) : [...base, path];
+    g.pickFrom = path;
+  } else if (e.shiftKey && (g.pickFrom ?? g.sel)) {
+    const from = shownFiles.indexOf((g.pickFrom ?? g.sel)!);
+    const to = shownFiles.indexOf(path);
+    if (from >= 0 && to >= 0) g.picks = shownFiles.slice(Math.min(from, to), Math.max(from, to) + 1);
+    window.getSelection()?.removeAllRanges();
+  } else {
+    g.picks = [];
+    g.pickFrom = path;
+  }
+  if (g.picks.length === 1) {
+    g.sel = g.picks[0];
+    g.picks = [];
+  } else if (!g.picks.length) g.sel = path;
+  g.selDir = null;
+  loadSelected();
+  rerender();
+}
+
+function clearPicks() {
+  g.picks = [];
+  rerender();
+}
+
+function picksMenu(): MenuEntry[] {
+  const files = picks();
+  const tickable = files.filter((f) => !untickable(f));
+  const allTicked = tickable.length > 0 && tickable.every((f) => f.staged && !f.unstaged);
+  const discardable = files.filter((f) => !untickable(f) && !f.submodule);
+  return [
+    { label: allTicked ? `Leave ${tickable.length} out of the commit` : `Include ${tickable.length} in the commit`, disabled: blocked() || !tickable.length, onClick: () => setStaged(tickable.map((f) => f.path), !allTicked) },
+    { label: `Stash ${files.length}...`, disabled: blocked() || !!g.overview?.editorRunning, onClick: () => stashDialog(false, files.map((f) => f.path)) },
+    { label: `Copy ${files.length} paths`, onClick: () => copy(files.map((f) => f.path).join("\n"), "paths") },
+    "separator",
+    { label: `Discard ${discardable.length}...`, danger: true, disabled: blocked() || !discardable.length, onClick: () => discardMany(discardable) },
+  ];
+}
+
+/// The right side while several changed files are picked.
+function picksPanel(files: FileChange[]) {
+  const tickable = files.filter((f) => !untickable(f));
+  const ticked = tickable.filter((f) => f.staged).length;
+  const discardable = files.filter((f) => !untickable(f) && !f.submodule);
+  const kinds = Object.entries(files.reduce<Record<string, number>>((m, f) => ((m[f.kind] = (m[f.kind] ?? 0) + 1), m), {}))
+    .map(([k, n]) => `${n} ${(KIND_LABEL[k] ?? k).toLowerCase()}`)
+    .join(" · ");
+  return h(
+    "section",
+    { class: "pane", "aria-label": "Picked files" },
+    h("div", { class: "pane-head" }, h("strong", { class: "grow" }, `${plural(files.length, "file")} picked`), h("button", { class: "btn small", onclick: clearPicks }, "Clear")),
+    h(
+      "div",
+      { class: "col gap-s pad scroll" },
+      h("p", {}, kinds),
+      h("p", { class: "muted small" }, `${ticked} of ${tickable.length} ticked for the next commit. Ctrl+click to add or remove files, Shift+click for a range.`),
+      h(
+        "div",
+        { class: "actions" },
+        h("button", { class: "btn small primary", disabled: blocked() || !tickable.length || ticked === tickable.length, onclick: () => setStaged(tickable.map((f) => f.path), true) }, "Include all"),
+        h("button", { class: "btn small", disabled: blocked() || ticked === 0, onclick: () => setStaged(tickable.map((f) => f.path), false) }, "Leave all out"),
+        h("button", { class: "btn small", disabled: blocked() || !!g.overview?.editorRunning, title: g.overview?.editorRunning ? "Close Unreal Editor first" : "Put these changes aside for later", onclick: () => stashDialog(false, files.map((f) => f.path)) }, icon("box", 14), "Stash..."),
+        h("button", { class: "btn small danger", disabled: blocked() || !discardable.length, onclick: () => discardMany(discardable) }, icon("trash", 14), `Discard ${discardable.length}...`),
+      ),
+      h(
+        "div",
+        { class: "folder-files" },
+        ...files.map((f) =>
+          h(
+            "div",
+            { class: "folder-file", title: f.path },
+            kindBadge(f.kind),
+            h("span", { class: "ellipsis grow" }, f.path),
+            lockBadge(f.path),
+            h("button", { class: "icon-btn tiny", title: "Leave out of the picked files", "aria-label": `Unpick ${fileName(f.path)}`, onclick: () => ((g.picks = g.picks.filter((p) => p !== f.path)), rerender()) }, icon("x", 12)),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 function rowsFor(files: FileChange[]) {
   shownFiles = [];
   if (changesView() === "list") {
@@ -1602,7 +1698,7 @@ function changesTab(o: GitOverview) {
     commitBox(o),
   );
   let body: Node | Node[];
-  if (!sel) body = h("div", { class: "empty" }, files.length ? "Pick a file to see what changed." : "When you change files, they show up here.");
+  if (!sel) body = h("div", { class: "empty" }, files.length ? "Pick a file to see what changed. Ctrl+click or Shift+click to pick several and discard, stash or tick them together." : "When you change files, they show up here.");
   else if (g.diffError && g.diffFor === sel.path)
     body = h("div", { class: "empty" }, h("div", { class: "col gap-s center" }, h("p", { class: "pre" }, g.diffError), h("button", { class: "btn small", onclick: () => loadSelected(true) }, "Try again")));
   else if (!g.diff) body = h("div", { class: "empty" }, lateSpinner());
@@ -1611,7 +1707,8 @@ function changesTab(o: GitOverview) {
     body = h("div", { class: "stale-wrap" }, h("div", { class: "stale" }, g.diff.binary ? h("div", { class: "empty" }) : diffView(g.diff, "git-diff")), lateSpinner());
   else if (g.diff.binary) body = assetView(sel.path, sel.kind, g.fileHistory);
   else body = diffView(g.diff, "git-diff");
-  const right = g.selDir ? folderPanel(g.selDir) : h(
+  const many = picks();
+  const right = many.length > 1 ? picksPanel(many) : g.selDir ? folderPanel(g.selDir) : h(
     "section",
     { class: "pane", "aria-label": "What changed" },
     sel &&
@@ -1652,13 +1749,16 @@ function rewriteBlock(o: GitOverview): string | null {
 
 /// The commits that can be dragged into a new order: all of the branch's own commits, when
 /// they're all at the top of the full list, without merges.
+/// The branch's own commits that can be dragged: the loaded ones. A branch with more of its own
+/// commits than the list shows can still be reordered among those; the older ones stay where
+/// they are.
 function reorderable(o: GitOverview): string[] {
   const hist = g.history;
   const own = ownCommits();
   if (!hist || g.query || g.fileFilter || o.onBase || own.length < 2) return [];
   const top = hist.commits.slice(0, own.length);
-  if (top.length < own.length || top.some((c, i) => c.full !== own[i] || c.merge)) return [];
-  return own;
+  if (top.length < 2 || top.some((c, i) => c.full !== own[i] || c.merge)) return [];
+  return top.map((c) => c.full);
 }
 
 /// Click picks one commit, Ctrl+click adds or removes one, Shift+click picks a range. Only the
@@ -2512,6 +2612,7 @@ function startDrag(e: PointerEvent) {
   handle.addEventListener("keydown", (ev: KeyboardEvent) => ev.key === "Escape" && end(false));
 }
 
+/// `order`: the loaded own commits in their new order, newest first.
 async function reorderCommits(order: string[]) {
   const hist = g.history;
   if (!hist) return;
@@ -2519,7 +2620,9 @@ async function reorderCommits(order: string[]) {
   const byHash = new Map(hist.commits.map((c) => [c.full, c]));
   hist.commits = [...order.map((x) => byHash.get(x)!), ...hist.commits.slice(order.length)];
   rerender();
-  await historyStep("reorder", "Moved the commit.", () => api.gitReorder(order));
+  // Git wants every own commit; the ones not loaded keep their place below.
+  const all = [...order, ...ownCommits().filter((x) => !order.includes(x))];
+  await historyStep("reorder", "Moved the commit.", () => api.gitReorder(all));
 }
 
 // ---------- Branches: deleting the ones you're done with ----------
@@ -3121,17 +3224,17 @@ async function discard(f: FileChange) {
   });
 }
 
-/// Discards several files after one question, like everything in a folder.
-async function discardMany(files: FileChange[], where: string) {
+/// Discards several files after one question: everything in a folder (`where`), or the picked ones.
+async function discardMany(files: FileChange[], where?: string) {
   if (!files.length) return;
   const isNew = (f: FileChange) => f.kind === "U" || (f.kind === "A" && !f.origPath);
   const created = files.filter(isNew).length;
   const assets = files.some((f) => f.binary);
   const ok = await confirmDialog(
-    `Discard all ${plural(files.length, "change")} in ${fileName(where)}?`,
+    where ? `Discard all ${plural(files.length, "change")} in ${fileName(where)}?` : `Discard ${plural(files.length, "change")}?`,
     `Every file goes back to how it was in your last commit${created ? `, and ${plural(created, "new file")} that ${created === 1 ? "was" : "were"} never committed ${created === 1 ? "goes" : "go"} away` : ""}. Your versions go to ${TRASH}.` +
       (assets ? "\n\nIf Unreal Editor has any of these open, close it first, or the editor may save your version again." : ""),
-    "Discard all",
+    where ? "Discard all" : `Discard ${files.length}`,
     true,
   );
   if (!ok) return;
@@ -3141,7 +3244,8 @@ async function discardMany(files: FileChange[], where: string) {
       await api.gitDiscard(f.path);
       done++;
     }
-    toast(`Discarded ${plural(done, "change")} in ${fileName(where)}.`);
+    g.picks = [];
+    toast(where ? `Discarded ${plural(done, "change")} in ${fileName(where)}.` : `Discarded ${plural(done, "change")}.`);
   });
 }
 
@@ -3164,10 +3268,11 @@ async function removeIndexLock() {
   await loadGit();
 }
 
-/// Asks what to stash and stashes it. Returns whether something was stashed.
-async function stashDialog(forSwitch = false): Promise<boolean> {
+/// Asks what to stash and stashes it. Returns whether something was stashed. `only`: stash just
+/// these files (the picked ones), without asking which.
+async function stashDialog(forSwitch = false, only?: string[]): Promise<boolean> {
   const o = g.overview!;
-  const ticked = staged().map((f) => f.path);
+  const ticked = only ?? staged().map((f) => f.path);
   const choice = await modal<{ name: string; onlyTicked: boolean } | null>((close) => {
     let name = "";
     let onlyTicked = false;
@@ -3175,8 +3280,9 @@ async function stashDialog(forSwitch = false): Promise<boolean> {
       "div",
       { class: "card" },
       h("h2", {}, "Stash changes"),
-      h("p", { class: "muted" }, "Puts your uncommitted changes aside and gives you clean files. Bring them back any time from the Stashes tab."),
+      h("p", { class: "muted" }, only ? `Puts the changes to ${plural(only.length, "picked file")} aside. Bring them back any time from the Stashes tab.` : "Puts your uncommitted changes aside and gives you clean files. Bring them back any time from the Stashes tab."),
       !forSwitch &&
+        !only &&
         ticked.length > 0 &&
         ticked.length < o.files.length &&
         h(
@@ -3195,11 +3301,11 @@ async function stashDialog(forSwitch = false): Promise<boolean> {
           placeholder: `Changes on ${o.branch}`,
           oninput: (e: Event) => (name = (e.target as HTMLInputElement).value),
           onkeydown: (e: KeyboardEvent) => {
-            if (e.key === "Enter") close({ name, onlyTicked });
+            if (e.key === "Enter") close({ name, onlyTicked: onlyTicked || !!only });
           },
         }),
       ),
-      h("div", { class: "actions end" }, h("button", { class: "btn", onclick: () => close(null) }, "Cancel"), h("button", { class: "btn primary", onclick: () => close({ name, onlyTicked }) }, icon("box", 16), forSwitch ? "Stash and switch" : "Stash")),
+      h("div", { class: "actions end" }, h("button", { class: "btn", onclick: () => close(null) }, "Cancel"), h("button", { class: "btn primary", onclick: () => close({ name, onlyTicked: onlyTicked || !!only }) }, icon("box", 16), forSwitch ? "Stash and switch" : "Stash")),
     );
   }, null);
   if (!choice) return false;
@@ -3207,7 +3313,10 @@ async function stashDialog(forSwitch = false): Promise<boolean> {
     await api.gitStashPush(choice.name, choice.onlyTicked ? ticked : null);
     return true;
   });
-  if (done) toast("Stashed your changes.");
+  if (done) {
+    g.picks = [];
+    toast("Stashed your changes.");
+  }
   return !!done;
 }
 

@@ -35,6 +35,11 @@ const changed = [
   { path: "Source/Marmortal/Private/Gameplay/MarMechanicalDoor.cpp", kind: "M" },
 ].map((f) => ({ ...f, origPath: null, staged: false, unstaged: true, binary: f.path.endsWith(".uasset") || f.path.endsWith(".umap"), submodule: false }));
 
+let ownHistory = Array.from({ length: 150 }, (_, i) => {
+  const full = (i + 1).toString(16).padStart(40, "a");
+  return { hash: full.slice(0, 9), full, author: "chillpert", email: "me@example.com", time: Math.floor(Date.now() / 1000) - i * 3600, authored: Math.floor(Date.now() / 1000) - i * 3600, merge: false, subject: `Commit number ${150 - i}` };
+});
+
 function view(l: Lock) {
   return { ...l, mine: l.owner === ME };
 }
@@ -112,12 +117,28 @@ async function call(method: string, p: any): Promise<any> {
       return lock(p.paths);
     case "unlock":
       return unlock(p.ids, p.force);
+    case "discard":
+    case "stashPush": {
+      const gone = method === "discard" ? [p.path] : (p.paths ?? changed.map((c) => c.path));
+      for (const path of gone) {
+        const i = changed.findIndex((c) => c.path === path);
+        if (i >= 0) changed.splice(i, 1);
+      }
+      return null;
+    }
     case "diff":
       return { binary: true, text: "", truncated: false };
     case "stashes":
       return { stashes: [], total: 0 };
-    case "history":
-      return { commits: [], unpushed: [], more: false, own: [], landed: [] };
+    case "history": {
+      // A branch with 150 commits of its own, more than the 100 the list loads at once.
+      const commits = ownHistory.slice(p.skip ?? 0, (p.skip ?? 0) + (p.limit ?? 100));
+      return { commits, unpushed: ownHistory.slice(0, 6).map((c) => c.full), more: (p.skip ?? 0) + commits.length < ownHistory.length, own: ownHistory.map((c) => c.full), landed: [] };
+    }
+    case "reorder":
+      (window as unknown as { lastReorder: string[] }).lastReorder = p.order;
+      ownHistory = p.order.map((h: string) => ownHistory.find((c) => c.full === h)!);
+      return "restore-1";
     case "fileHistory":
     case "branches":
     case "deletedBranches":
