@@ -90,6 +90,7 @@ fn handle(ctx: &Ctx, method: &str, params: Value) -> Result<Value, String> {
         "locks" => json(gitui::locks(&p)),
         "lockableFiles" => json(locks::lockable_files(&p)),
         "lockContext" => json(Ok(locks::context(&p))),
+        "branchNames" => json(locks::branch_names(&p)),
         "filesOn" => json(locks::files_on(&p, &arg::<String>(a, "branch")?)),
         "lockAvatars" => json(Ok(locks::avatars(&arg::<Vec<String>>(a, "logins")?))),
         "lock" => json(locks::lock(&p, &arg::<Vec<String>>(a, "paths")?)),

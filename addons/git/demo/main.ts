@@ -98,6 +98,8 @@ async function call(method: string, p: any): Promise<any> {
       return S.locks.map(view);
     case "lockableFiles":
       return S.files;
+    case "branchNames":
+      return (fixture as { branches?: string[] }).branches ?? ["develop"];
     case "filesOn":
       await wait(150);
       return (fixture as { develop?: string[] }).develop ?? S.files;

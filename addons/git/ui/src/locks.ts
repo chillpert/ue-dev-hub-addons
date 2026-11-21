@@ -38,6 +38,10 @@ const k = {
   branchFiles: null as Set<string> | null,
   branchFor: "",
   branchError: null as string | null,
+  /// Every branch name for the picker, whether it's open, and its search.
+  branchNames: null as string[] | null,
+  branchMenu: false,
+  branchQuery: "",
   view: null as View | null,
   query: "",
   flags: new Set<Flag>(),
@@ -142,7 +146,13 @@ export async function loadLockData() {
     },
     () => {},
   );
-  await Promise.all([files, ctx, loadBranchFiles(true)]);
+  const names = api.branchNames().then(
+    (b) => {
+      if (token === k.token) k.branchNames = b;
+    },
+    () => {},
+  );
+  await Promise.all([files, ctx, names, loadBranchFiles(true)]);
   rerender();
 }
 
@@ -841,22 +851,26 @@ function filterSide() {
       h("span", { class: "side-count" }, f === "orphan" && !k.branchFiles ? "…" : n),
     );
   };
-  const branches = [...new Set([branch(), ...page.branches()])];
   const branchPick = h(
-    "select",
+    "button",
     {
-      class: "branch-pick",
-      name: "locks-branch",
-      title: "Locks apply to the whole repository. The branch only decides which files count as missing.",
-      onclick: (e: Event) => e.stopPropagation(),
-      onchange: (e: Event) => {
-        k.branch = (e.target as HTMLSelectElement).value;
-        k.branchFiles = null;
-        loadBranchFiles();
+      class: `branch-chip ${k.branchMenu ? "open" : ""}`,
+      title: "Pick the branch to compare with",
+      "aria-expanded": k.branchMenu ? "true" : "false",
+      onclick: (e: Event) => {
+        // Inside the flag's label: opening the list mustn't tick the box.
+        e.preventDefault();
+        e.stopPropagation();
+        k.branchMenu = !k.branchMenu;
+        k.branchQuery = "";
         rerender();
+        // After the repaint that draws the box; from then on repaints keep the focus there.
+        if (k.branchMenu) setTimeout(() => document.querySelector<HTMLInputElement>('input[aria-label="Find a branch"]')?.focus(), 60);
       },
     },
-    ...branches.map((b) => h("option", { value: b, selected: b === branch() }, b)),
+    icon("branch", 12),
+    h("span", { class: "ellipsis" }, branch() || "..."),
+    icon("chevronDown", 12),
   );
   const people = [...filtered("people").reduce((m, it) => (it.lock ? m.set(it.lock.owner, (m.get(it.lock.owner) ?? 0) + 1) : m), new Map<string, number>())];
   for (const p of k.people) if (!people.some(([o]) => o === p)) people.push([p, 0]);
@@ -891,7 +905,7 @@ function filterSide() {
       sideSection(
         "Filters",
         filtersOn() ? h("button", { class: "link-btn", onclick: clearFilters }, "Clear") : null,
-        ...flagsFor(v).map((f) => flag(f, ...flagLabels[f])),
+        ...flagsFor(v).flatMap((f) => [flag(f, ...flagLabels[f]), f === "orphan" && k.branchMenu && branchMenu()]),
         k.branchError && h("p", { class: "small redtext" }, k.branchError),
       ),
       people.length > 0 &&
@@ -919,6 +933,57 @@ function filterSide() {
           ),
         ),
     ),
+  );
+}
+
+/// The branches to compare with: a search box and the list, under the flag.
+function branchMenu() {
+  const base = page.branches()[0] ?? "";
+  const all = [...new Set([base, ...(k.branchNames ?? []), ...page.branches()])].filter(Boolean);
+  const q = k.branchQuery.trim().toLowerCase();
+  const found = all.filter((b) => b.toLowerCase().includes(q));
+  const choose = (b: string) => {
+    k.branch = b;
+    k.branchMenu = false;
+    k.branchFiles = null;
+    k.flags.add("orphan");
+    loadBranchFiles();
+    rerender();
+  };
+  return h(
+    "div",
+    { class: "branch-pop", role: "dialog", "aria-label": "Branch to compare with" },
+    h("input", {
+      type: "text",
+      class: "search",
+      placeholder: "Find a branch",
+      "aria-label": "Find a branch",
+      value: k.branchQuery,
+      oninput: (e: Event) => ((k.branchQuery = (e.target as HTMLInputElement).value), rerender()),
+      onkeydown: (e: KeyboardEvent) => {
+        if (e.key === "Enter" && found[0]) choose(found[0]);
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          k.branchMenu = false;
+          rerender();
+        }
+      },
+    }),
+    h(
+      "div",
+      { class: "branch-list", "data-keep-scroll": "locks-branches" },
+      ...found.slice(0, 100).map((b) =>
+        h(
+          "button",
+          { class: `branch-opt ${b === branch() ? "on" : ""}`, title: b, onclick: () => choose(b) },
+          h("span", { class: "grow branch-name" }, b, b === base && h("span", { class: "muted" }, " · base")),
+          b === branch() && icon("check", 13),
+        ),
+      ),
+      found.length > 100 && h("span", { class: "small muted pad-xs" }, `${found.length - 100} more, keep typing`),
+      !found.length && h("span", { class: "small muted pad-xs" }, k.branchNames ? "No branch matches." : "Loading branches..."),
+    ),
+    h("p", { class: "small muted" }, "Locks apply to the whole repository. The branch only decides which locked files count as missing."),
   );
 }
 
@@ -1210,6 +1275,12 @@ export function locksTab() {
     {
       class: "git-split locks-grid",
       tabindex: -1,
+      onmousedown: (e: MouseEvent) => {
+        if (k.branchMenu && !(e.target as HTMLElement).closest(".branch-pop, .branch-chip")) {
+          k.branchMenu = false;
+          rerender();
+        }
+      },
       onkeydown: (e: KeyboardEvent) => {
         const typing = !!(e.target as HTMLElement).closest("input, textarea, select");
         if ((e.ctrlKey || e.metaKey) && e.key === "a" && !typing) {

@@ -316,6 +316,8 @@ export const api = {
   /** Every file .gitattributes marks lockable in this checkout. */
   lockableFiles: () => read<string[]>("lockableFiles"),
   lockContext: () => read<LockContext>("lockContext"),
+  /** Branch names on the server and this computer. */
+  branchNames: () => read<string[]>("branchNames"),
   /** Every file on `branch` (the server's copy when there is one). */
   filesOn: (branch: string) => read<string[]>("filesOn", { branch }),
   /** GitHub pictures by login, as data URLs; null for none. */
