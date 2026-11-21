@@ -98,6 +98,12 @@ async function call(method: string, p: any): Promise<any> {
       return S.locks.map(view);
     case "lockableFiles":
       return S.files;
+    case "filesOn":
+      await wait(150);
+      return (fixture as { develop?: string[] }).develop ?? S.files;
+    case "lockAvatars":
+      await wait(200);
+      return Object.fromEntries((p.logins as string[]).map((l) => [l, (fixture as { avatars?: Record<string, string | null> }).avatars?.[l] ?? null]));
     case "lockContext":
       return { me: ME, admin: S.admin };
     case "lock":

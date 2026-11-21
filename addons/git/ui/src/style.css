@@ -1356,23 +1356,6 @@ span.tree-chev {
   padding: 4px 10px;
   font-size: 12.5px;
 }
-.lock-row {
-  gap: 8px;
-  padding: 6px 14px;
-}
-.lock-row.focus:not(.on) {
-  background: var(--sunken);
-}
-.lock-row .age {
-  width: 34px;
-  text-align: right;
-  font-size: 12px;
-  color: var(--faint);
-  flex-shrink: 0;
-}
-.lock-row .age.old {
-  color: var(--warn-pill-text);
-}
 .lock-ico {
   display: flex;
   flex-shrink: 0;
@@ -1407,32 +1390,6 @@ span.tree-chev {
 .tag.ghost {
   background: var(--surface-3);
   color: var(--muted);
-}
-.list-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--border-soft);
-  background: var(--surface-2);
-}
-.list-head .tick {
-  margin: -6px -6px -6px -14px;
-}
-.people-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--border-soft);
-}
-.chip.person {
-  cursor: pointer;
-}
-.chip.person.on {
-  background: var(--accent-soft);
-  border-color: var(--link);
-  color: var(--link);
 }
 .pane-foot .bar {
   width: 40%;
@@ -1553,4 +1510,319 @@ pre.cmd {
 textarea.cmd-input {
   font-family: var(--mono);
   font-size: 12px;
+}
+
+/* The Locks tab: filters, the list, and what to do with the picked files. */
+.git-split.locks-grid {
+  grid-template-columns: 230px minmax(0, 1fr) minmax(300px, 25%);
+  position: relative;
+}
+.lock-side .scroll {
+  padding: 6px 0 14px;
+}
+.side-toggle {
+  display: none;
+}
+@media (max-width: 1180px) {
+  .git-split.locks-grid {
+    grid-template-columns: minmax(0, 1fr) 300px;
+  }
+  .lock-side {
+    display: none;
+  }
+  .lock-side.open {
+    display: flex;
+    position: absolute;
+    z-index: 15;
+    top: 50px;
+    left: 0;
+    bottom: 0;
+    width: 250px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .side-toggle {
+    display: inline-flex;
+  }
+}
+.side-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 8px 4px;
+}
+.side-title {
+  display: flex;
+  align-items: center;
+  padding: 4px 8px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--faint);
+}
+.side-item,
+.side-flag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.side-item:hover,
+.side-flag:hover {
+  background: var(--surface-2);
+}
+.side-item.on,
+.side-flag.on {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.side-count {
+  font-size: 12px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.side-flag input {
+  margin: 0;
+}
+.branch-pick {
+  max-width: 120px;
+  padding: 1px 4px;
+  font-size: 12px;
+  font-family: var(--mono);
+}
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+.type-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 8px;
+}
+.chip.type {
+  cursor: pointer;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.chip.type.on {
+  background: var(--accent-soft);
+  border-color: var(--link);
+  color: var(--link);
+}
+.face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 50%;
+  object-fit: cover;
+  font-size: 9px;
+  font-weight: 700;
+  color: #fff;
+  background: hsl(var(--h, 210) 45% 40%);
+}
+.lock.owner {
+  gap: 5px;
+  padding: 2px 8px 2px 2px;
+  max-width: 100%;
+}
+.lock.owner .face {
+  margin-right: 0;
+}
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--faint);
+}
+.search-box input.search {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 9px;
+}
+.list-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  min-height: 34px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-2);
+  font-size: 12px;
+}
+.list-head .tick {
+  margin: 0 -2px 0 -14px;
+  padding: 0 10px 0 14px;
+}
+.list-title {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.sort-head {
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.sort-head.grow {
+  padding-left: 18px;
+}
+.sort-head:disabled {
+  cursor: default;
+}
+.sort-head.on:not(:disabled),
+.sort-head:hover:not(:disabled) {
+  color: var(--text);
+}
+.owner-cell {
+  width: 150px;
+  flex-shrink: 0;
+  display: flex;
+  min-width: 0;
+}
+.lock-row,
+.lock-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border-soft);
+  cursor: pointer;
+  font-size: 13px;
+}
+.lock-tree-row {
+  gap: 6px;
+  padding-left: 0;
+}
+.lock-row:hover {
+  background: #181d26;
+}
+.lock-row.on {
+  background: var(--accent-soft);
+}
+.lock-row .tick,
+.lock-tree-row .tick {
+  margin: 0 -2px 0 -14px;
+  padding: 0 10px 0 14px;
+  align-self: stretch;
+  pointer-events: none;
+}
+.lock-tree-row .tick {
+  margin: 0;
+  padding: 0 8px 0 14px;
+}
+.lock-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  overflow: hidden;
+}
+.lock-name .n {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  max-width: 60%;
+}
+.lock-name .d {
+  font-size: 12px;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+.age {
+  width: 44px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--faint);
+  flex-shrink: 0;
+}
+.age.old {
+  color: var(--warn-pill-text);
+}
+.tag.changed {
+  background: var(--accent-soft);
+  color: var(--link);
+}
+.lock-detail .pad {
+  padding: 14px;
+}
+.owner-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.owner-card .face {
+  font-size: 15px;
+}
+.break {
+  word-break: break-all;
+}
+.lock-facts {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+.lock-stat {
+  border: 1px solid var(--border-soft);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+}
+.lock-stat:hover {
+  border-color: var(--border-strong);
+}
+.picked-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.picked-list .side-title {
+  padding: 4px 0 6px;
+}
+.picked-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  font-size: 12.5px;
+}
+.icon-btn.tiny {
+  width: 22px;
+  height: 22px;
 }

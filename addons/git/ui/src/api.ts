@@ -316,6 +316,10 @@ export const api = {
   /** Every file .gitattributes marks lockable in this checkout. */
   lockableFiles: () => read<string[]>("lockableFiles"),
   lockContext: () => read<LockContext>("lockContext"),
+  /** Every file on `branch` (the server's copy when there is one). */
+  filesOn: (branch: string) => read<string[]>("filesOn", { branch }),
+  /** GitHub pictures by login, as data URLs; null for none. */
+  lockAvatars: (logins: string[]) => read<Record<string, string | null>>("lockAvatars", { logins }),
   lock: (paths: string[]) => read<LockOutcome[]>("lock", { paths }),
   /** `force` releases other people's locks (admins only) or yours with uncommitted changes. */
   /** `paths`: the file of each of your locks by ID, made read-only again once unlocked. */

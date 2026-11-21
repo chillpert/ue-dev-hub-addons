@@ -1110,7 +1110,12 @@ function banners(o: GitOverview) {
         "You can't commit a file someone else has locked. Leave it unticked, discard your changes, or send them the unlock command.",
         theirs.map((f) => ({ path: f.path, note: nameOf(lockOf(f.path)!.owner) })),
         "",
-        h("div", { class: "actions" }, h("button", { class: "btn small", onclick: () => copyUnlockCommands(theirs.map((f) => lockOf(f.path)!)) }, icon("copy", 14), owners.length === 1 ? "Copy unlock command" : "Copy unlock commands")),
+        h(
+          "div",
+          { class: "actions" },
+          h("button", { class: "btn small", onclick: () => showLocks(theirs.map((f) => f.path)) }, icon("lock", 14), "Show in Locks"),
+          h("button", { class: "btn small", onclick: () => copyUnlockCommands(theirs.map((f) => lockOf(f.path)!)) }, icon("copy", 14), owners.length === 1 ? "Copy unlock command" : "Copy unlock commands"),
+        ),
       ),
     );
   }
@@ -1124,7 +1129,12 @@ function banners(o: GitOverview) {
         "Nobody holds a lock on them, so someone else could change them too and one of you would lose work. Lock them while you work on them.",
         unlocked.map((path) => ({ path })),
         "",
-        h("div", { class: "actions" }, h("button", { class: "btn small", onclick: () => lockFiles(unlocked) }, icon("lock", 14), unlocked.length === 1 ? "Lock it" : `Lock ${unlocked.length}`)),
+        h(
+          "div",
+          { class: "actions" },
+          h("button", { class: "btn small", onclick: () => lockFiles(unlocked) }, icon("lock", 14), unlocked.length === 1 ? "Lock it" : `Lock ${unlocked.length}`),
+          h("button", { class: "btn small", onclick: () => showLocks(unlocked) }, "Show in Locks"),
+        ),
       ),
     );
   return out;
@@ -3283,7 +3293,7 @@ setLockPage({
   },
   reloadLocks: () => loadLocks(),
   changed: () => new Set(g.overview?.files.map((f) => f.path) ?? []),
-  blocked: () => blocked(),
+  branches: () => (g.overview ? [g.overview.baseBranch, ...g.overview.branches.filter((b) => b !== g.overview!.baseBranch)] : []),
   fileHistory: (path) => openFileHistory(path),
   reveal: (path) => revealFile(path),
   show: () => {
