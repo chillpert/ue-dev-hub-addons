@@ -448,12 +448,10 @@ async function loadCommitDiff() {
   }
 }
 
-/// Newer hubs send a step's output to the add-on instead of the Launch screen; older ones
-/// don't have onLog and show it there themselves. Only output of the page's buttons (push,
-/// commit, ...) is kept, not of every tick. Called once when the addon is turned on.
+/// The output of the page's steps (push, commit, ...), not of every tick. Called once when the
+/// addon is turned on.
 export function listenToLog() {
-  const l = hub() as unknown as { onLog?: (fn: (level: "info" | "detail", text: string) => void) => () => void };
-  l.onLog?.((_level, text) => {
+  hub().onLog((_level, text) => {
     if (!g.working) return;
     g.log.push(text);
     if (g.log.length > 500) g.log.splice(0, g.log.length - 500);
@@ -487,27 +485,25 @@ const STEP_TEXT: Record<string, [string, string?]> = {
 
 /// While a step changes the repository, the page is covered: nothing else can be clicked
 /// until it's done, and it says what's happening. The hub's sidebar stays usable.
-/// The overlay of the running step. It sits on the window itself, not in the page, so the page's
-/// layout can't move it, and its look is inline, so it never shows half-styled. The same one
-/// stays for the whole step: repaints only change its text, so it doesn't flash.
-let overlay: { el: HTMLElement; title: HTMLElement; note: HTMLElement; line: HTMLElement; place: () => void; timer: number } | null = null;
+/// The overlay of the running step, shown with `hub.app.cover`. Its look is inline, so it never
+/// shows half-styled. The same one stays for the whole step: repaints only change its text, so
+/// it doesn't flash.
+let overlay: { el: HTMLElement; title: HTMLElement; note: HTMLElement; line: HTMLElement } | null = null;
 
 function removeOverlay() {
   if (!overlay) return;
-  window.removeEventListener("resize", overlay.place);
-  clearInterval(overlay.timer);
-  overlay.el.remove();
+  hub().app.cover(null);
   overlay = null;
 }
 
 const OVERLAY_STYLE =
-  "position:fixed;inset:0;z-index:900;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(8,10,14,0.62);cursor:progress;box-sizing:border-box;";
+  "display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(8,10,14,0.62);cursor:progress;box-sizing:border-box;";
 const CARD_STYLE =
   "display:flex;flex-direction:column;align-items:center;gap:8px;max-width:420px;min-width:260px;padding:24px 28px;text-align:center;background:var(--surface-2,#1a1f28);border:1px solid var(--border-strong,#2c3341);border-radius:14px;box-shadow:0 16px 48px rgba(0,0,0,0.55);color:var(--text,#e8ebf0);";
 
+/// Drawn with the page, which the hub draws again when a step ends.
 function workingOverlay(): null {
-  const show = !!g.working && g.working !== "check" && hub().app.activePage() === "git";
-  if (!show) {
+  if (!g.working || g.working === "check") {
     removeOverlay();
     return null;
   }
@@ -528,20 +524,10 @@ function workingOverlay(): null {
         h("p", { class: "small", style: "margin:6px 0 0;color:var(--faint,#8b94a5)" }, "Please wait. Don't close the hub until this is done."),
       ),
     );
-    // Over the Git page only, so the hub's sidebar stays usable during a long push.
-    // Hidden while another hub page is open, and gone once the step is over, even if the Git
-    // page isn't drawn again meanwhile.
-    const place = () => {
-      if (!g.working) return removeOverlay();
-      const main = document.querySelector<HTMLElement>(".main.git-main");
-      el.style.display = main ? "flex" : "none";
-      if (!main) return;
-      const r = main.getBoundingClientRect();
-      Object.assign(el.style, { inset: "auto", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
-    };
-    window.addEventListener("resize", place);
-    document.body.append(el);
-    overlay = { el, title, note, line, place, timer: window.setInterval(place, 250) };
+    // The hub puts it back on each repaint, which would start the fade-in over.
+    el.addEventListener("animationend", () => el.classList.add("shown"), { once: true });
+    overlay = { el, title, note, line };
+    hub().app.cover(el);
   }
   const [title, note] = STEP_TEXT[g.working!] ?? ["Working"];
   const last = g.log[g.log.length - 1] ?? "";
@@ -552,7 +538,6 @@ function workingOverlay(): null {
   overlay.line.textContent = last;
   overlay.line.title = last;
   overlay.line.hidden = !last;
-  requestAnimationFrame(overlay.place);
   return null;
 }
 
@@ -659,7 +644,7 @@ function datesTitle(c: LogEntry) {
 
 /// Shows the hub's right-click menu. Hubs before 0.2 have none; theirs shows instead.
 function menu(e: MouseEvent, entries: MenuEntry[]) {
-  hub().ui.contextMenu?.(e, entries);
+  hub().ui.contextMenu(e, entries);
 }
 
 function copy(text: string, what: string) {
@@ -3402,6 +3387,7 @@ setLockPage({
   },
   reloadLocks: () => loadLocks(),
   changed: () => new Set(g.overview?.files.map((f) => f.path) ?? []),
+  branchState: () => (g.overview ? [g.overview.branch, g.overview.ahead, g.overview.incoming, g.overview.landed, g.history?.own[0] ?? ""].join("|") : ""),
   branches: () => (g.overview ? [g.overview.baseBranch, ...g.overview.branches.filter((b) => b !== g.overview!.baseBranch)] : []),
   fileHistory: (path) => openFileHistory(path),
   reveal: (path) => revealFile(path),
@@ -3450,11 +3436,18 @@ export function branchNameProblem(name: string, existing: string[]): string {
   return "";
 }
 
+/// The kinds of branch the team picks from, like "feat" for feat/my-work, from `branch_prefixes`
+/// in [addons.git] of ue-dev-hub.toml. Empty: any name. Bad entries and repeats are left out.
+function branchPrefixes(): string[] {
+  const list = hub().app.settings<{ branch_prefixes?: unknown }>()?.branch_prefixes;
+  if (!Array.isArray(list)) return [];
+  const ok = list.filter((p): p is string => typeof p === "string" && /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(p));
+  return [...new Set(ok)];
+}
+
 /// Asks for a branch name, with the team's kinds of branch (feat/, fix/...) to pick from.
 function branchNameDialog(opts: { title: string; ok: string; okIcon: string; start?: string; others: string[]; note: (full: () => string) => Node | null }) {
-  const o = g.overview!;
-  // The team can list the kinds of branch, like feat/ and fix/, in ue-dev-hub.toml.
-  const prefixes = o.branchPrefixes ?? [];
+  const prefixes = branchPrefixes();
   const start = opts.start ?? "";
   const startKind = prefixes.find((p) => start.startsWith(`${p}/`)) ?? (start ? "" : prefixes[0] ?? "");
   return modal<string | null>((close) => {

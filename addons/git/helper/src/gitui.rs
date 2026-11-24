@@ -111,8 +111,6 @@ pub struct Overview {
     pub strategy: String,
     /// "ask", "always" or "never".
     pub push_policy: String,
-    /// The kinds of branch to pick from for a new one, like "feat". Empty: any name.
-    pub branch_prefixes: Vec<String>,
     /// A change to the history that never finished.
     pub interrupted: Option<crate::rewrite::Interrupted>,
     /// The server has commits of this branch that were changed here: Push replaces them.
@@ -505,7 +503,6 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
                     editor_running,
                     strategy: project.config.git.update.clone(),
                     push_policy: project.config.git.push.clone(),
-                    branch_prefixes: project.config.git.branch_prefixes.clone(),
                     interrupted: crate::rewrite::interrupted(project),
                     replaces_on_server: false,
                     landed: 0,
@@ -541,7 +538,6 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             editor_running,
             strategy: project.config.git.update.clone(),
             push_policy: project.config.git.push.clone(),
-            branch_prefixes: project.config.git.branch_prefixes.clone(),
             interrupted: crate::rewrite::interrupted(project),
             replaces_on_server: on_server && crate::rewrite::replaces_on_server(project),
             landed: crate::rewrite::landed(project).len(),

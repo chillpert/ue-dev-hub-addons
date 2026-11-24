@@ -59,7 +59,6 @@ function overview() {
     editorRunning: false,
     strategy: "rebase",
     pushPolicy: "ask",
-    branchPrefixes: ["feat", "fix", "chore", "wip", "junk"],
     interrupted: null,
     replacesOnServer: false,
     landed: 0,
@@ -162,7 +161,7 @@ const hubObj = {
   id: "git",
   call: <T>(method: string, params: Record<string, unknown> = {}) => call(method, params) as Promise<T>,
   onLog: () => () => {},
-  ui: { h, icon, registerIcon, toast, modal, confirmDialog, errorText, plural, contextMenu },
+  ui: { h, icon, registerIcon, toast, modal, dialogOpen: () => document.querySelector(".backdrop") !== null, confirmDialog, errorText, plural, contextMenu },
   storage: {
     get: <T>(key: string): T | null => {
       try {
@@ -192,7 +191,7 @@ const hubObj = {
     setBranch: () => {},
     activePage: () => "git",
     go: () => {},
-    settings: <T>() => ({}) as T,
+    settings: <T>() => ({ branch_prefixes: ["feat", "fix", "chore", "wip", "junk"] }) as T,
     revealPath: async (path: string) => toast(`(demo) Would show ${path} in Explorer`),
     openUrl: async () => {},
     checkUpdates: async () => ({ branch: "feat/bp-migration", defaultBranch: "develop", onDefaultBranch: false, commits: [], myCommits: 0, hasLocalChanges: true, canPush: true, conflictingFiles: [], editorRunning: false, serverHasMore: 0 }),

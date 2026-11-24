@@ -7,6 +7,30 @@ addons work is in the hub's [docs/addons.md](https://github.com/chillpert/ue-dev
 | Addon | What it does |
 |---|---|
 | [git](addons/git) | Commit, push, update, switch branches, stash changes, lock and unlock files and work with GitHub pull requests without another Git program. |
+| [onboarding](addons/onboarding) | Guides new team members through a project's first steps, like signing in to the team's tools. |
+| [webviews](addons/webviews) | Shows the team's web apps inside the hub, each with its own sidebar button. |
+
+## Project settings
+
+A project sets up an addon in its `ue-dev-hub.toml`, in a table named after the addon:
+
+```toml
+[addons]
+default = ["git", "webviews", "onboarding"]   # on for everyone; each person can turn them off
+
+[addons.git]
+branch_prefixes = ["feat", "fix", "chore"]    # kinds offered for new branches (feat/my-work); default: any name
+
+# One sidebar button per page.
+[[addons.webviews.pages]]
+label = "Tasks"
+url = "https://tasks.example.com"
+icon = "tasks"
+allow = ["login.example.com"]                 # other sites the page may open inside the hub
+```
+
+The onboarding addon's steps also go in `[addons.onboarding]`; see
+[addons/onboarding/ui/src/steps.ts](addons/onboarding/ui/src/steps.ts) for what a step can be.
 
 Addons are fully trusted: an addon's page runs inside the hub and its helper runs as a normal
 program with your permissions. Only install addons from people you trust.

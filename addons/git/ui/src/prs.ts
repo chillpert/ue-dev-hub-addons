@@ -548,7 +548,7 @@ function commitsCard(d: PrDetails, busy: boolean) {
             class: "pr-commit",
             title: `${c.subject}\n${c.full}`,
             oncontextmenu: (e: MouseEvent) =>
-              hub().ui.contextMenu?.(e, [
+              hub().ui.contextMenu(e, [
                 { label: "Check out this commit...", disabled: busy, onClick: () => page.checkoutCommit(c.full, c.subject, d.number) },
                 { label: "View on GitHub", onClick: () => open(url(c)) },
                 "separator",

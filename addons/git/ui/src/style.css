@@ -840,11 +840,8 @@ span.tree-chev {
   background: #181d26;
 }
 
-/* Covers the Git page while a step changes the repository. */
+/* Covers the Git page while a step changes the repository; the hub places it (hub.app.cover). */
 .git-busy {
-  inset: 0;
-  position: fixed;
-  z-index: 50;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1594,9 +1591,11 @@ textarea.cmd-input {
 .side-flag input {
   margin: 0;
 }
-.branch-chip {
+/* Its own name: the hub has a .branch-chip on Launch. */
+.git-branch-chip {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   gap: 4px;
   max-width: 130px;
   padding: 2px 7px;
@@ -1608,23 +1607,31 @@ textarea.cmd-input {
   font-size: 11.5px;
   cursor: pointer;
 }
-.branch-chip:hover,
-.branch-chip.open {
+.git-branch-chip:hover,
+.git-branch-chip.open {
   border-color: var(--link);
   color: var(--link);
 }
-.branch-chip svg {
+.git-branch-chip svg {
   flex-shrink: 0;
+  color: var(--link);
+}
+/* The branch list floats over the page, so long names fit on one line. A click beside it closes it. */
+.branch-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
 }
 .branch-pop {
+  position: fixed;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin: 2px 0 6px;
   padding: 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 10px;
   background: var(--surface-2);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 .branch-pop input.search {
   padding: 5px 8px;
@@ -1633,7 +1640,8 @@ textarea.cmd-input {
 .branch-list {
   display: flex;
   flex-direction: column;
-  max-height: 220px;
+  min-height: 0;
+  max-height: 360px;
   overflow-y: auto;
 }
 .branch-opt {
@@ -1659,13 +1667,14 @@ textarea.cmd-input {
   background: var(--surface-3);
   color: var(--text);
 }
-/* Long branch names wrap after "/" or "-", with the lines after the first indented, so every
-   entry reads as one. */
+/* One line per branch; a name too long even for the wide list ends in "..." (full name on hover). */
 .branch-name {
-  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   line-height: 1.35;
-  padding-left: 12px;
-  text-indent: -12px;
 }
 .branch-prefix {
   color: var(--faint);

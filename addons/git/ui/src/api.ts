@@ -31,8 +31,6 @@ export interface GitOverview {
   editorRunning: boolean;
   strategy: "merge" | "rebase";
   pushPolicy: "ask" | "always" | "never";
-  /** `git.branch_prefixes`: the kinds of branch to pick from, like "feat". Empty: any name. */
-  branchPrefixes: string[];
   /** A change to the history that started and never finished. */
   interrupted: { label: string; point: string; branch: string } | null;
   /** The server has commits of this branch that were changed here: Push replaces them. */
@@ -320,6 +318,8 @@ export const api = {
   branchNames: () => read<string[]>("branchNames"),
   /** Every file on `branch` (the server's copy when there is one). */
   filesOn: (branch: string) => read<string[]>("filesOn", { branch }),
+  /** Files touched by the current branch's own commits that aren't on the base branch yet. */
+  branchChanges: () => read<string[]>("branchChanges"),
   /** GitHub pictures by login, as data URLs; null for none. */
   lockAvatars: (logins: string[]) => read<Record<string, string | null>>("lockAvatars", { logins }),
   lock: (paths: string[]) => read<LockOutcome[]>("lock", { paths }),

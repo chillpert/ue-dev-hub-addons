@@ -38,9 +38,15 @@ const k = {
   branchFiles: null as Set<string> | null,
   branchFor: "",
   branchError: null as string | null,
+  /// Files your branch's own commits changed (not on the base branch yet), and for which state of
+  /// the branch they were read.
+  committed: null as Set<string> | null,
+  committedFor: "",
   /// Every branch name for the picker, whether it's open, and its search.
   branchNames: null as string[] | null,
   branchMenu: false,
+  /// Where the branch list opens: under the chip, wider than the filter column.
+  branchAt: { left: 0, top: 0 },
   branchQuery: "",
   view: null as View | null,
   query: "",
@@ -71,6 +77,8 @@ let page = {
   reloadLocks: async () => {},
   /// Paths with uncommitted changes.
   changed: () => new Set<string>(),
+  /// Changes whenever the branch's commits may have: another branch, a commit, an update.
+  branchState: () => "",
   /// The base branch, then the other local branches.
   branches: () => [] as string[],
   fileHistory: (_path: string) => {},
@@ -84,7 +92,7 @@ export function setLockPage(hooks: typeof page) {
 }
 
 export function resetLocks() {
-  Object.assign(k, { files: null, filesError: null, ctx: null, branchFiles: null, branchFor: "", branchError: null, query: "", sel: new Set(), anchor: null, limit: ROWS, progress: null });
+  Object.assign(k, { files: null, filesError: null, ctx: null, branchFiles: null, branchFor: "", branchError: null, committed: null, committedFor: "", query: "", sel: new Set(), anchor: null, limit: ROWS, progress: null });
   k.token++;
   rowCache.clear();
 }
@@ -121,6 +129,8 @@ const dateText = (iso: string) => (Date.parse(iso) ? new Date(iso).toLocaleStrin
 
 const view = (): View => (k.view ??= hub().storage?.get<View>("locksView") ?? "locks");
 const mode = (): "list" | "tree" => (k.mode ??= hub().storage?.get<string>("locksMode") === "tree" ? "tree" : "list");
+/// The team's base branch, like develop.
+const baseName = () => page.branches()[0] || "the base branch";
 /// The base branch until another is picked. Empty until the Git page knows its branches.
 const branch = () => k.branch ?? page.branches()[0] ?? "";
 
@@ -152,8 +162,31 @@ export async function loadLockData() {
     },
     () => {},
   );
-  await Promise.all([files, ctx, names, loadBranchFiles(true)]);
+  await Promise.all([files, ctx, names, loadBranchFiles(true), loadCommitted(true)]);
   rerender();
+}
+
+/// Files your branch's commits changed. A lock on one is in use until the branch is merged.
+async function loadCommitted(force = false) {
+  const state = page.branchState();
+  if (!force && k.committedFor === state) return;
+  const token = k.token;
+  k.committedFor = state;
+  try {
+    const files = await api.branchChanges();
+    if (token !== k.token || k.committedFor !== state) return;
+    k.committed = new Set(files);
+  } catch {
+    if (token === k.token && k.committedFor === state) k.committed = null;
+  }
+  rerender();
+}
+
+/// Files you're working on: uncommitted changes, plus what your branch's commits changed.
+function inUse(): Set<string> {
+  const changed = page.changed();
+  if (page.branchState() !== k.committedFor) loadCommitted();
+  return k.committed ? new Set([...changed, ...k.committed]) : changed;
 }
 
 async function loadBranchFiles(force = false) {
@@ -274,7 +307,7 @@ const flagsFor = (v: View): Flag[] => (v === "files" ? ["unlocked", "changed", "
 function filtered(skip?: "people" | "types"): Item[] {
   const v = view();
   const q = parseQuery(k.query);
-  const changed = page.changed();
+  const changed = inUse();
   const flags = [...k.flags].filter((f) => flagsFor(v).includes(f));
   return items().filter(
     (it) =>
@@ -417,6 +450,16 @@ export async function unlockLocks(locks: FileLock[]) {
     const go = await confirmDialog(
       dirty.length === 1 ? `${fileName(dirty[0].path)} has uncommitted changes` : `${dirty.length} of these files have uncommitted changes`,
       "Once you unlock, someone else can lock and change them, and your changes may clash with theirs. Git LFS only allows it by force.\n\nCommit and push first if you want to keep your changes.",
+      "Unlock anyway",
+      true,
+    );
+    if (!go) return;
+  }
+  const merging = mine.filter((l) => !changed.has(l.path) && k.committed?.has(l.path));
+  if (merging.length) {
+    const go = await confirmDialog(
+      merging.length === 1 ? `Your branch changes ${fileName(merging[0].path)}` : `Your branch changes ${merging.length} of these files`,
+      `Commits on your branch change ${merging.length === 1 ? "it" : "them"}, and they aren't on ${baseName()} yet. Once you unlock, someone else can change ${merging.length === 1 ? "it" : "them"} before your branch is merged, and the changes may clash.`,
       "Unlock anyway",
       true,
     );
@@ -651,14 +694,16 @@ function tags(it: Item) {
   return [
     orphan(it) && h("span", { class: "tag ghost", title: `${branch()} doesn't have this file. It may be deleted, renamed, or only exist on another branch.` }, `not on ${branch()}`),
     !it.here && !orphan(it) && h("span", { class: "tag ghost", title: "This file isn't in your checkout." }, "not here"),
-    page.changed().has(it.path) && h("span", { class: "tag changed", title: "You have uncommitted changes to this file" }, "changed"),
+    page.changed().has(it.path)
+      ? h("span", { class: "tag changed", title: "You have uncommitted changes to this file" }, "changed")
+      : k.committed?.has(it.path) && h("span", { class: "tag changed", title: `Your branch's commits change this file, and they aren't on ${baseName()} yet` }, "on your branch"),
   ];
 }
 
 function rowEvents(it: Item) {
   return {
     onclick: (e: MouseEvent) => pick(e, it.path),
-    oncontextmenu: (e: MouseEvent) => hub().ui.contextMenu?.(e, menuFor(k.sel.has(it.path) ? picked() : [it])),
+    oncontextmenu: (e: MouseEvent) => hub().ui.contextMenu(e, menuFor(k.sel.has(it.path) ? picked() : [it])),
   };
 }
 
@@ -752,7 +797,7 @@ function folderRow(d: Dir, depth: number) {
       class: "tree-row dir",
       title: d.path,
       onclick: () => toggleDir(d.path),
-      oncontextmenu: (e: MouseEvent) => hub().ui.contextMenu?.(e, menuFor(inside)),
+      oncontextmenu: (e: MouseEvent) => hub().ui.contextMenu(e, menuFor(inside)),
     },
     h("label", { class: "tick", onclick: (e: Event) => e.stopPropagation() }, box),
     h("span", { class: "tree-indent", style: `width: ${depth * TREE_INDENT}px` }),
@@ -830,7 +875,7 @@ function sideSection(title: string, extra: Node | null, ...body: (Node | false |
 function filterSide() {
   const all = items();
   const locks = page.locks();
-  const changed = page.changed();
+  const changed = inUse();
   const v = view();
   const setView = (key: View) => {
     k.view = key;
@@ -854,7 +899,7 @@ function filterSide() {
   const branchPick = h(
     "button",
     {
-      class: `branch-chip ${k.branchMenu ? "open" : ""}`,
+      class: `git-branch-chip ${k.branchMenu ? "open" : ""}`,
       title: "Pick the branch to compare with",
       "aria-expanded": k.branchMenu ? "true" : "false",
       onclick: (e: Event) => {
@@ -863,6 +908,8 @@ function filterSide() {
         e.stopPropagation();
         k.branchMenu = !k.branchMenu;
         k.branchQuery = "";
+        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        k.branchAt = { left: Math.max(8, r.left - 40), top: r.bottom + 6 };
         rerender();
         // After the repaint that draws the box; from then on repaints keep the focus there.
         if (k.branchMenu) setTimeout(() => document.querySelector<HTMLInputElement>('input[aria-label="Find a branch"]')?.focus(), 60);
@@ -886,7 +933,7 @@ function filterSide() {
     old: [`Older than ${OLD_DAYS} days`, "Locks held for a long time, often forgotten"],
     orphan: [h("span", { class: "row gap-xs wrap" }, "Not on", branchPick), "Locks on files the branch doesn't have: deleted, renamed, or only on another branch"],
     unlocked: ["Unlocked only", "Files nobody holds"],
-    changed: ["Changed by me", "Files with uncommitted changes in your checkout"],
+    changed: ["Changed by me", `Files with uncommitted changes, or changed by your branch's commits that aren't on ${baseName()} yet`],
   };
   return h(
     "aside",
@@ -960,9 +1007,18 @@ function branchMenu() {
     loadBranchFiles();
     rerender();
   };
+  const close = () => ((k.branchMenu = false), rerender());
   return h(
     "div",
-    { class: "branch-pop", role: "dialog", "aria-label": "Branch to compare with" },
+    { class: "branch-layer", onclick: (e: Event) => e.target === e.currentTarget && close() },
+    h(
+    "div",
+    {
+      class: "branch-pop",
+      role: "dialog",
+      "aria-label": "Branch to compare with",
+      style: `left:${k.branchAt.left}px;top:${k.branchAt.top}px;width:min(460px, calc(100vw - ${k.branchAt.left + 16}px));max-height:calc(100vh - ${k.branchAt.top + 16}px)`,
+    },
     h("input", {
       type: "text",
       class: "search",
@@ -994,6 +1050,7 @@ function branchMenu() {
       !found.length && h("span", { class: "small muted pad-xs" }, k.branchNames ? "No branch matches." : "Loading branches..."),
     ),
     h("p", { class: "small muted" }, "Locks apply to the whole repository. The branch only decides which locked files count as missing."),
+    ),
   );
 }
 
@@ -1206,9 +1263,11 @@ function detailsPanel(it: Item) {
 /// The right side with nothing picked: your locks at a glance, and what to do about them.
 function overviewPanel() {
   const changed = page.changed();
+  const working = inUse();
   const locks = page.locks();
   const mine = locks.filter((l) => l.mine);
-  const idle = mine.filter((l) => !changed.has(l.path));
+  // Until the branch's commits are known, nothing counts as idle: a guess would be mostly wrong.
+  const idle = k.committed ? mine.filter((l) => !working.has(l.path)) : [];
   const old = mine.filter(isOld);
   const changedFree = [...changed].filter((p) => lockable().has(p) && !locks.some((l) => l.path === p));
   const theirsChanged = locks.filter((l) => !l.mine && changed.has(l.path));
@@ -1240,7 +1299,7 @@ function overviewPanel() {
         h(
           "div",
           { class: "req-card hint" },
-          h("span", { class: "small" }, `${plural(idle.length, "of your locks is", "of your locks are")} on files you have no changes to. If you're done with them, unlock them so others can work.`),
+          h("span", { class: "small" }, `${plural(idle.length, "of your locks is", "of your locks are")} on files you haven't changed, neither uncommitted nor in your branch's commits that aren't on ${baseName()} yet. If you're done with them, unlock them so others can work.`),
           h("div", { class: "row gap-s" }, h("button", { class: "btn small", onclick: () => selectPaths(idle.map((l) => l.path)) }, "Pick them")),
         ),
       old.length > 0 && h("button", { class: "link-btn small", onclick: () => ((k.view = "mine"), k.flags.add("old"), rerender()) }, `${plural(old.length, "of your locks is", "of your locks are")} older than ${OLD_DAYS} days`),
@@ -1286,7 +1345,7 @@ export function locksTab() {
       class: "git-split locks-grid",
       tabindex: -1,
       onmousedown: (e: MouseEvent) => {
-        if (k.branchMenu && !(e.target as HTMLElement).closest(".branch-pop, .branch-chip")) {
+        if (k.branchMenu && !(e.target as HTMLElement).closest(".branch-pop, .git-branch-chip")) {
           k.branchMenu = false;
           rerender();
         }

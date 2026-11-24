@@ -35,8 +35,6 @@ impl Log {
 pub struct GitSettings {
     pub update: String,
     pub push: String,
-    /// The kinds of branch to pick from when making one, like "feat". Empty: any name.
-    pub branch_prefixes: Vec<String>,
 }
 
 pub struct Config {
@@ -60,7 +58,7 @@ impl Project {
         Ok(Project {
             root: repo_root(&p.root),
             uproject: p.uproject.clone(),
-            config: Config { git: GitSettings { update: p.git_update.clone(), push: p.git_push.clone(), branch_prefixes: p.branch_prefixes.clone() } },
+            config: Config { git: GitSettings { update: p.git_update.clone(), push: p.git_push.clone() } },
             base: p.base_branch.clone(),
             ctx: ctx.quiet(),
         })
@@ -250,7 +248,6 @@ impl Project {
             base_branch: get("project", "base_branch").unwrap_or_else(|| "main".into()),
             git_update: get("git", "update").unwrap_or_else(|| "merge".into()),
             git_push: get("git", "push").unwrap_or_else(|| "ask".into()),
-            branch_prefixes: Vec::new(),
         };
         let dir = root.to_path_buf();
         let base = context.base_branch.clone();
