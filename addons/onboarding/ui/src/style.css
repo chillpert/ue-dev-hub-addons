@@ -1,0 +1,197 @@
+/* The onboarding dialog: a centred card, wider and taller while a login page shows. */
+.backdrop > .modal.onb {
+  width: min(600px, 100%);
+  min-height: 420px;
+  padding: 18px 22px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+}
+
+.backdrop > .modal.onb.wide {
+  width: min(1040px, 100%);
+  height: min(820px, calc(100vh - 48px));
+}
+
+/* Top line: the flow's name, progress dots, and Skip. */
+.onb-top {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+}
+
+.onb-flow {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.onb-dots {
+  display: flex;
+  gap: 6px;
+  justify-self: center;
+}
+
+.onb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.onb-dot.past {
+  background: var(--accent-line);
+  opacity: 0.55;
+}
+
+.onb-dot.now {
+  background: var(--accent-line);
+  width: 20px;
+  border-radius: 4px;
+}
+
+.onb-skip {
+  justify-self: end;
+  background: none;
+  border: none;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--faint);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.onb-skip:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+/* A centred message: icon, title, text, buttons. */
+.onb-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 24px 12px 4px;
+}
+
+.onb-center h2 {
+  margin: 4px 0 0;
+  font-size: 21px;
+}
+
+.onb-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  color: var(--accent-line);
+  background: var(--accent-soft);
+  border: 1px solid #2a3a66;
+}
+
+.onb-text {
+  max-width: 440px;
+  margin: 0;
+  line-height: 1.5;
+}
+
+.onb-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.onb-actions .btn {
+  min-width: 140px;
+}
+
+/* A sign-in step. */
+.onb-signin {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.onb-head {
+  text-align: center;
+  padding: 14px 0 12px;
+}
+
+.onb-head h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+}
+
+.onb-head p {
+  margin: 0;
+}
+
+.onb-web {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.onb-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+/* Where a page loads out of sight while the step checks where it lands. */
+.onb-offscreen {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  width: 800px;
+  height: 600px;
+  display: flex;
+}
+
+/* Roles. */
+.onb-roles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+}
+
+.onb-role {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 16px 12px;
+  text-align: center;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.onb-role:hover,
+.onb-role:focus-visible {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}

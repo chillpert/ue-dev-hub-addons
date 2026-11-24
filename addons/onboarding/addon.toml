@@ -1,0 +1,8 @@
+id = "onboarding"
+name = "Onboarding"
+description = "Guides new team members through a project's first steps, like signing in to the team's tools. Each project defines its own steps in ue-dev-hub.toml."
+version = "1.0.0"
+api = 1
+min_hub = "0.2.0"
+
+# No sidebar pages: the steps open in a dialog, from [addons.onboarding] in ue-dev-hub.toml.
