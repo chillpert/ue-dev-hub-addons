@@ -652,7 +652,7 @@ pub fn drop_commits(log: &Log, project: &Project, hashes: &[String]) -> Result<S
     // branch without them: Git would leave a conflict and keep your changes in a stash.
     let touched: HashSet<String> = picked
         .iter()
-        .filter_map(|c| read_ok(project, &["-c", "core.quotePath=false", "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", c], "").ok())
+        .filter_map(|c| crate::gitui::read_raw(project, &["-c", "core.quotePath=false", "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", c], "").ok())
         .flat_map(|out| out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect::<Vec<_>>())
         .collect();
     let mut clash: Vec<String> =

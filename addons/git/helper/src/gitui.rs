@@ -47,8 +47,9 @@ pub(crate) fn read_ok(project: &Project, args: &[&str], error: &str) -> Result<S
     Ok(run_ok(&quiet(), project, args, error)?.stdout)
 }
 
-/// Like `read_ok`, but the output isn't trimmed. For diffs.
-fn read_raw(project: &Project, args: &[&str], error: &str) -> Result<String, String> {
+/// Like `read_ok`, but the output isn't trimmed. For diffs, and for `-z` lists: trimming would
+/// cut a space off the first or last file name.
+pub(crate) fn read_raw(project: &Project, args: &[&str], error: &str) -> Result<String, String> {
     let mut all = GLOBAL_ARGS.to_vec();
     all.extend_from_slice(args);
     let out = git::git_raw(project, &all)?;
@@ -319,9 +320,9 @@ fn lfs_paths(project: &Project, paths: &[&str]) -> HashSet<String> {
     for chunk in paths.chunks(200) {
         let mut args = vec!["check-attr", "-z", "filter", "--"];
         args.extend_from_slice(chunk);
-        let Ok(out) = read(project, &args) else { continue };
+        let Ok(out) = read_raw(project, &args, "") else { continue };
         // -z output: path NUL attribute NUL value NUL ...
-        let parts: Vec<&str> = out.stdout.split('\0').collect();
+        let parts: Vec<&str> = out.split('\0').collect();
         for triple in parts.chunks(3) {
             if let [path, _, value] = triple
                 && *value == "lfs"
@@ -385,7 +386,7 @@ pub fn parse_status(out: &str) -> Vec<FileChange> {
 }
 
 pub fn changes(project: &Project) -> Result<Vec<FileChange>, String> {
-    let out = read_ok(project, &["status", "--porcelain=v2", "-z", "--untracked-files=all"], "Couldn't read your changes.")?;
+    let out = read_raw(project, &["status", "--porcelain=v2", "-z", "--untracked-files=all"], "Couldn't read your changes.")?;
     let mut files = parse_status(&out);
     let others: Vec<&str> = files.iter().filter(|f| !f.binary && !f.submodule).map(|f| f.path.as_str()).collect();
     let lfs = lfs_paths(project, &others);
@@ -839,7 +840,7 @@ fn commit_with(log: &Log, project: &Project, summary: &str, body: &str, ticked: 
         return Err("Write a short summary of what you changed.".into());
     }
     // Without renames, so both names of a renamed file are listed, the same way the page sends them.
-    let staged = read_ok(project, &["-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--no-renames", "-z"], "Couldn't read what's ticked.")?;
+    let staged = read_raw(project, &["-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--no-renames", "-z"], "Couldn't read what's ticked.")?;
     let staged: Vec<&str> = staged.split('\0').filter(|s| !s.is_empty()).collect();
     if staged.is_empty() {
         return Err("Tick the files you want to include first.".into());
@@ -1264,7 +1265,7 @@ fn stash_files(project: &Project, id: &str) -> Result<Vec<ChangedPath>, String> 
     if let Some(files) = STASH_FILES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(id)) {
         return Ok(files.clone());
     }
-    let out = read_ok(
+    let out = read_raw(
         project,
         &["-c", "core.quotePath=false", "stash", "show", "--name-status", "-z", "--include-untracked", id],
         "Couldn't read what's in the stash. The hub needs Git 2.32 or newer for this.",
@@ -1406,7 +1407,7 @@ pub fn stash_pop(log: &Log, project: &Project, id: &str) -> Result<(), String> {
     // leave conflict markers, so refuse and point to the branch it came from. One diff answers
     // this for every file at once.
     let base = format!("{id}^1");
-    let since = read_ok(project, &["-c", "core.quotePath=false", "diff", "--name-only", "-z", &base, "HEAD", "--"], "Couldn't compare the stash with your files.")?;
+    let since = read_raw(project, &["-c", "core.quotePath=false", "diff", "--name-only", "-z", &base, "HEAD", "--"], "Couldn't compare the stash with your files.")?;
     let since: HashSet<&str> = since.split('\0').filter(|s| !s.is_empty()).collect();
     let mut moved: Vec<&str> = vec![];
     for f in &files {
@@ -1626,7 +1627,7 @@ pub struct CommitDetails {
 pub fn commit_details(project: &Project, hash: &str) -> Result<CommitDetails, String> {
     check_hash(hash)?;
     let body = read_ok(project, &["log", "-1", "--format=%b", hash, "--"], "Couldn't read the commit.")?;
-    let files = read_ok(project, &["-c", "core.quotePath=false", "show", "--name-status", "-z", "-M", "-m", "--first-parent", "--format=", hash], "Couldn't read the commit.")?;
+    let files = read_raw(project, &["-c", "core.quotePath=false", "show", "--name-status", "-z", "-M", "-m", "--first-parent", "--format=", hash], "Couldn't read the commit.")?;
     Ok(CommitDetails { body: body.trim().into(), files: parse_name_status(&files) })
 }
 
@@ -1857,6 +1858,23 @@ pub(crate) mod tests {
         assert!(push(&log, &p).unwrap_err().contains("can't push to develop"));
         create_branch(&log, &p, "feat/first").unwrap();
         commit_ticked(&log, &p, "Second", "").unwrap();
+    }
+
+    #[test]
+    fn commits_files_whose_names_start_or_end_with_a_space() {
+        let work = scenario("spaces");
+        let p = project(&work);
+        let log = Log::default();
+        for name in [" Leading.txt", "Trailing.txt "] {
+            if cfg!(windows) && name.ends_with(' ') {
+                continue;
+            }
+            write(&work, name, b"x\n");
+            assert!(changes(&p).unwrap().iter().any(|f| f.path == name), "{:?}", changes(&p).unwrap());
+            stage(&log, &p, &[name.into()]).unwrap();
+            commit_ticked(&log, &p, name.trim(), "").unwrap();
+            assert!(changes(&p).unwrap().is_empty());
+        }
     }
 
     #[test]
