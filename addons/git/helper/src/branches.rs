@@ -144,13 +144,22 @@ pub fn branches(log: &Log, project: &Project, fetch: bool) -> Result<Vec<BranchI
                     let mut others = 0;
                     let mut merged = true;
                     if local {
-                        let plus = not_on_base(project, base, &here);
+                        let mut plus = not_on_base(project, base, &here);
+                        // Squashed into the base branch by a pull request: on it, too.
+                        if !plus.is_empty() {
+                            let squashed = crate::rewrite::squashed_into(project, base, &here);
+                            plus.retain(|c| !squashed.contains(c));
+                        }
                         merged &= plus.is_empty();
                         let not_there: HashSet<String> = if server { reachable(project, &here, &[&there]) } else { plus.clone() };
                         unpushed = plus.iter().filter(|c| not_there.contains(*c)).count();
                     }
                     if server {
-                        let plus = not_on_base(project, base, &there);
+                        let mut plus = not_on_base(project, base, &there);
+                        if !plus.is_empty() {
+                            let squashed = crate::rewrite::squashed_into(project, base, &there);
+                            plus.retain(|c| !squashed.contains(c));
+                        }
                         if !local {
                             merged &= plus.is_empty();
                         }

@@ -1039,6 +1039,28 @@ pub fn pull(log: &Log, project: &Project, push: bool) -> Result<git::UpdateResul
     if project.config.git.update != "rebase" {
         return Err("This project updates by merging (git.update in ue-dev-hub.toml). The Git page only rebases, so update from the Launch page instead.".into());
     }
+    // Commits a pull request squashed into the base branch can't be rebased: none of them
+    // matches the squashed commit, so Git would stop at a conflict. They're taken off first.
+    let branch = current_branch(project)?;
+    let base = project.default_branch();
+    if !is_base(&branch, &base) {
+        git::check_updates(log, project)?;
+        let target = git::update_target(false, &base);
+        if let Some(newest) = crate::rewrite::squashed_into(project, &target, "HEAD").first() {
+            let point = crate::rewrite::drop_squashed(log, project, &target, newest)?;
+            let mut r = git::apply_update(log, project, push)?;
+            if r["backup"].as_str().is_none_or(str::is_empty) {
+                r["backup"] = point.into();
+            }
+            // Nothing new came in after that, so the update didn't push; push what's left.
+            let left = count_revs(project, &["HEAD".into(), format!("^{target}")])?;
+            if push && left > 0 && r["pushed"] != true && on_server(log, project, &branch)? {
+                push_rev(log, project, "HEAD", None)?;
+                r["pushed"] = true.into();
+            }
+            return Ok(r);
+        }
+    }
     git::apply_update(log, project, push)
 }
 

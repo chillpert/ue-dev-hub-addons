@@ -98,9 +98,71 @@ pub fn landed(project: &Project) -> HashSet<String> {
     if !ref_exists(project, &base) {
         return HashSet::new();
     }
-    read_ok(project, &["cherry", &base, "HEAD"], "")
+    let mut landed: HashSet<String> = read_ok(project, &["cherry", &base, "HEAD"], "")
         .map(|o| o.lines().filter_map(|l| l.strip_prefix("- ")).map(|h| h.trim().to_string()).collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    landed.extend(squashed_into(project, &base, "HEAD"));
+    landed
+}
+
+/// Commits of `rev` that aren't on `target` but whose changes all are, though not as copies:
+/// a pull request merged with "Squash and merge" put them there as one new commit. The longest
+/// run from the oldest one up, newest first.
+pub fn squashed_into(project: &Project, target: &str, rev: &str) -> Vec<String> {
+    // Without new commits on the base branch, nothing of yours can have reached it.
+    if read(project, &["merge-base", "--is-ancestor", target, rev]).is_ok_and(|o| o.ok) {
+        return vec![];
+    }
+    let Ok(tree) = read_ok(project, &["rev-parse", &format!("{target}^{{tree}}")], "") else { return vec![] };
+    let tree = tree.trim().to_string();
+    let commits: Vec<String> = read_ok(project, &["rev-list", "--reverse", rev, &format!("^{target}"), "--"], "")
+        .map(|o| o.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default();
+    if commits.is_empty() || commits.len() > 1000 {
+        return vec![];
+    }
+    // Merging the commit into the base branch changes nothing: it's all there.
+    let contained = |c: &str| read(project, &["merge-tree", "--write-tree", "--no-messages", target, c]).is_ok_and(|o| o.ok && o.stdout.trim() == tree);
+    // The first `lo` commits are contained; from `hi` on they aren't.
+    let (mut lo, mut hi) = (0, commits.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if contained(&commits[mid - 1]) { lo = mid } else { hi = mid - 1 }
+    }
+    commits[..lo].iter().rev().cloned().collect()
+}
+
+/// Takes commits whose changes are on the base branch already (squashed there) off the bottom
+/// of the branch: the ones above `newest` are put on top of `target`. A rebase can't do this by
+/// itself, because the squashed commit doesn't match any of them. Returns the restore point.
+pub fn drop_squashed(log: &Log, project: &Project, target: &str, newest: &str) -> Result<String, String> {
+    if let Some(i) = interrupted(project) {
+        return Err(format!("An earlier step didn't finish ({}). Go back or keep it first; see the bar at the top.", i.label.trim_start_matches("Before ")));
+    }
+    ensure_idle(project)?;
+    let branch = current_branch(project)?;
+    ensure_editor_closed(project, "update")?;
+    let _running = start_running(project)?;
+    let label = format!("Before updating from {}", project.default_branch());
+    let point = save_point(log, project, &branch, &label)?;
+    let note = Interrupted { label, point: point.clone(), branch, ..Default::default() };
+    let path = note_path(project)?;
+    std::fs::write(&path, serde_json::to_string(&note).unwrap_or_default()).map_err(|e| format!("Couldn't write in the .git folder, so nothing was changed: {e}"))?;
+    let result = (|| {
+        let out = run(log, project, &["-c", "rebase.updateRefs=false", "rebase", "--autostash", "--no-fork-point", "--onto", target, newest])?;
+        if !out.ok {
+            if git_dir(project).is_ok_and(|d| d.join("rebase-merge").exists() || d.join("rebase-apply").exists()) {
+                let _ = run(log, project, &["rebase", "--abort"]);
+            }
+            return Err(format!("Your commits conflict with the latest changes from the team, so the hub couldn't update automatically. Nothing changed.\n\n{}", out.message()));
+        }
+        if read(project, &["ls-files", "-u"]).is_ok_and(|o| !o.stdout.trim().is_empty()) {
+            return Err("Updated, but your uncommitted changes didn't fit back on top. They're in the Stashes tab as \"autostash\"; the files shown as conflicts still need to be discarded or fixed.".into());
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&path);
+    result.map(|_| point)
 }
 
 /// Full hashes of the current branch's own commits, newest first, for the History tab. Empty on
@@ -1095,6 +1157,40 @@ mod tests {
         sh(&seed, &["commit", "-qm", "Develop moves"]);
         sh(&seed, &["push", "-q", "origin", "develop"]);
         sh(work, &["fetch", "-q", "origin"]);
+    }
+
+    #[test]
+    fn commits_squashed_into_the_base_branch_are_dropped_by_updating() {
+        let (work, p, log) = three("rw-squashed");
+        push(&log, &p).unwrap();
+        // GitHub's "Squash and merge" of A and B: one new commit on develop with both changes,
+        // then another commit on develop.
+        let seed = work.parent().unwrap().join("seed");
+        sh(&seed, &["fetch", "-q", "origin"]);
+        sh(&seed, &["checkout", "-q", "develop"]);
+        sh(&seed, &["reset", "-q", "--hard", "origin/develop"]);
+        write(&seed, "A.txt", b"a\n");
+        write(&seed, "B.txt", b"b\n");
+        sh(&seed, &["add", "-A"]);
+        sh(&seed, &["-c", "user.name=GitHub", "commit", "-qm", "A and B (#1)"]);
+        write(&seed, "Dev.txt", b"dev\n");
+        sh(&seed, &["add", "-A"]);
+        sh(&seed, &["commit", "-qm", "Develop moves"]);
+        sh(&seed, &["push", "-q", "origin", "develop"]);
+        sh(&work, &["fetch", "-q", "origin"]);
+
+        let own = own_hashes(&p);
+        assert_eq!(own.len(), 1, "only C is still the branch's own");
+        let squashed = landed(&p);
+        assert_eq!(squashed.len(), 2);
+        assert!(!squashed.contains(&own[0]));
+
+        let r = crate::gitui::pull(&log, &p, true).unwrap();
+        assert!(r["pushed"] == true, "{r}");
+        assert_eq!(subjects(&p)[..3], ["Change C.txt", "Develop moves", "A and B (#1)"]);
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), sh(&work, &["rev-parse", "origin/feat/x"]));
+        assert!(landed(&p).is_empty());
+        assert!(git::repo_busy(&p).is_none() && interrupted(&p).is_none());
     }
 
     #[test]

@@ -1045,7 +1045,7 @@ function banners(o: GitOverview) {
           h(
             "p",
             {},
-            `A pull request brought ${o.landed === 1 ? "its changes" : "their changes"} into ${o.baseBranch} as ${o.landed === 1 ? "a copy" : "copies"} with new hashes (GitHub's "Rebase and merge" does that), so your branch still has the old ${o.landed === 1 ? "one" : "ones"}. Update to drop ${o.landed === 1 ? "it" : "them"}: your other commits are put on top of the newest ${o.baseBranch}.`,
+            `A pull request brought ${o.landed === 1 ? "its changes" : "their changes"} into ${o.baseBranch} with new hashes (GitHub's "Rebase and merge" and "Squash and merge" do that), so your branch still has the old ${o.landed === 1 ? "one" : "ones"}. Update to drop ${o.landed === 1 ? "it" : "them"}: your other commits are put on top of the newest ${o.baseBranch}.`,
           ),
         ),
         h("button", { class: "btn small primary", disabled: blocked() || !o.incoming, onclick: pullDialog }, icon("download", 14), "Update"),

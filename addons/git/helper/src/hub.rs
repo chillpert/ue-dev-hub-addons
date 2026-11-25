@@ -184,7 +184,6 @@ pub mod git {
         project.host(host::APPLY_UPDATE, json!({ "push": push }))
     }
 
-    #[cfg(test)]
     pub fn check_updates(_log: &Log, project: &Project) -> Result<Value, String> {
         project.host(host::CHECK_UPDATES, Value::Null)
     }
