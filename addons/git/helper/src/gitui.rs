@@ -1627,7 +1627,7 @@ pub struct CommitDetails {
 pub fn commit_details(project: &Project, hash: &str) -> Result<CommitDetails, String> {
     check_hash(hash)?;
     let body = read_ok(project, &["log", "-1", "--format=%b", hash, "--"], "Couldn't read the commit.")?;
-    let files = read_raw(project, &["-c", "core.quotePath=false", "show", "--name-status", "-z", "-M", "-m", "--first-parent", "--format=", hash], "Couldn't read the commit.")?;
+    let files = read_raw(project, &["-c", "core.quotePath=false", "show", "--name-status", "-z", "-M", "-m", "--first-parent", "--format=", hash, "--"], "Couldn't read the commit.")?;
     Ok(CommitDetails { body: body.trim().into(), files: parse_name_status(&files) })
 }
 
@@ -1875,6 +1875,18 @@ pub(crate) mod tests {
             commit_ticked(&log, &p, name.trim(), "").unwrap();
             assert!(changes(&p).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn reads_a_commit_when_a_file_has_its_name() {
+        let work = scenario("hashname");
+        let p = project(&work);
+        let log = Log::default();
+        let full = commit_file(&log, &p, "A.txt", b"a\n");
+        let short = &full[..7];
+        commit_file(&log, &p, short, b"trap\n");
+        let d = commit_details(&p, short).unwrap();
+        assert!(d.files.iter().any(|f| f.path == "A.txt"), "{:?}", d.files);
     }
 
     #[test]
