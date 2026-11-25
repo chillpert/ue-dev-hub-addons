@@ -487,11 +487,22 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
         let branch = match current_branch(project) {
             Ok(b) => b,
             Err(e) => {
-                let Some(d) = (repo_busy.is_none()).then(|| detached(project)).flatten() else { return Err(repo_busy.clone().unwrap_or(e)) };
+                // A rebase that never finished (this page's, cut off, or another program's)
+                // leaves HEAD detached. The page still shows, with the bar that goes back.
+                let rebasing = crate::rewrite::rebasing_branch(project);
+                let d = if rebasing.is_some() { None } else { (repo_busy.is_none()).then(|| detached(project)).flatten() };
+                if d.is_none() && rebasing.is_none() {
+                    return Err(repo_busy.clone().unwrap_or(e));
+                }
                 let files = files.join().map_err(|_| "Couldn't read your changes.".to_string())??;
+                let branch = match (&d, rebasing) {
+                    (Some(d), _) => d.back_to.clone().unwrap_or_else(|| d.hash.clone()),
+                    (None, Some(b)) if !b.is_empty() => b,
+                    _ => "HEAD".into(),
+                };
                 return Ok(Overview {
                     root: project.root.display().to_string(),
-                    branch: d.back_to.clone().unwrap_or_else(|| d.hash.clone()),
+                    branch,
                     base_branch: base_branch.clone(),
                     on_base: false,
                     branches: Refs::read(project)?.local_branches(),
@@ -506,7 +517,7 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
                     interrupted: crate::rewrite::interrupted(project),
                     replaces_on_server: false,
                     landed: 0,
-                    detached: Some(d),
+                    detached: d,
                 });
             }
         };
@@ -2337,8 +2348,12 @@ pub(crate) mod tests {
         teammate_commit(&work, "Notes.txt", b"theirs\n");
         sh(&work, &["fetch", "-q", "origin"]);
         assert!(!proc::run("git", &["rebase", "origin/develop"], Some(&work)).unwrap().ok);
-        let Err(err) = overview(&p) else { panic!("The overview should explain the rebase.") };
-        assert!(err.contains("rebase") && !err.contains("detached"), "{err}");
+        // The page still shows: the busy message explains the rebase, and the bar offers to go back.
+        let o = overview(&p).unwrap();
+        let busy = o.repo_busy.unwrap_or_default();
+        assert!(busy.contains("rebase") && !busy.contains("detached"), "{busy}");
+        assert_eq!(o.branch, "feat/x");
+        assert!(o.interrupted.is_some_and(|i| i.foreign && i.mid_rebase));
         assert!(history(&p, 10).is_ok());
         sh(&work, &["rebase", "--abort"]);
         assert!(overview(&p).is_ok());

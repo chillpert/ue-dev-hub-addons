@@ -32,7 +32,7 @@ export interface GitOverview {
   strategy: "merge" | "rebase";
   pushPolicy: "ask" | "always" | "never";
   /** A change to the history that started and never finished. */
-  interrupted: { label: string; point: string; branch: string } | null;
+  interrupted: { label: string; point: string; branch: string; midRebase: boolean; foreign: boolean } | null;
   /** The server has commits of this branch that were changed here: Push replaces them. */
   replacesOnServer: boolean;
   /** Commits of this branch that are on the base branch already as copies, with other hashes. */

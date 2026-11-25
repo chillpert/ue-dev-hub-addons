@@ -311,26 +311,59 @@ impl Drop for RunningGuard {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Interrupted {
     pub label: String,
-    /// The restore point from right before it.
+    /// The restore point from right before it. Empty for a rebase another program started.
     pub point: String,
     pub branch: String,
+    /// Git is still in the middle of it (a rebase), so only going back is possible.
+    #[serde(default)]
+    pub mid_rebase: bool,
+    /// Another Git program started it, so there's no restore point: going back means Git's own
+    /// abort.
+    #[serde(default)]
+    pub foreign: bool,
 }
 
 fn note_path(project: &Project) -> Result<PathBuf, String> {
     Ok(hub_dir(project)?.join("step-running.json"))
 }
 
-/// A step that started and never finished, because the hub or the computer stopped.
-pub fn interrupted(project: &Project) -> Option<Interrupted> {
+/// The note of a step of this page that started and never finished.
+fn note(project: &Project) -> Option<Interrupted> {
     if running(project) {
         return None;
     }
     let text = std::fs::read_to_string(note_path(project).ok()?).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// The branch a rebase that's in progress belongs to, and whether one is.
+pub fn rebasing_branch(project: &Project) -> Option<String> {
+    let dir = git_dir(project).ok()?;
+    ["rebase-merge", "rebase-apply"].iter().map(|d| dir.join(d)).find(|d| d.exists()).map(|d| {
+        let head = std::fs::read_to_string(d.join("head-name")).unwrap_or_default();
+        head.trim().strip_prefix("refs/heads/").unwrap_or("").to_string()
+    })
+}
+
+/// A step that started and never finished, because the hub or the computer stopped, or a
+/// rebase another Git program left unfinished: both leave the branch half-changed, and the
+/// page offers a way back for both.
+pub fn interrupted(project: &Project) -> Option<Interrupted> {
+    if running(project) {
+        return None;
+    }
+    let rebasing = rebasing_branch(project);
+    match note(project) {
+        Some(mut i) => {
+            i.mid_rebase = rebasing.is_some();
+            Some(i)
+        }
+        None => rebasing.map(|branch| Interrupted { label: "Before a rebase that another Git program started".into(), point: String::new(), branch, mid_rebase: true, foreign: true }),
+    }
 }
 
 /// Runs `f` as a history step: checks, a restore point, the note while it runs. Returns the
@@ -347,7 +380,7 @@ fn step(log: &Log, project: &Project, label: &str, changes_files: bool, f: impl 
     let _running = start_running(project)?;
     (|| {
         let point = save_point(log, project, &own.branch, label)?;
-        let note = Interrupted { label: label.to_string(), point: point.clone(), branch: own.branch.clone() };
+        let note = Interrupted { label: label.to_string(), point: point.clone(), branch: own.branch.clone(), ..Default::default() };
         let path = note_path(project)?;
         std::fs::write(&path, serde_json::to_string(&note).unwrap_or_default()).map_err(|e| format!("Couldn't write in the .git folder, so nothing was changed: {e}"))?;
         let r = f(&own);
@@ -538,7 +571,7 @@ pub fn restore(log: &Log, project: &Project, id: &str) -> Result<(), String> {
     if !id.starts_with(&dir) || id.ends_with("-uncommitted") || !ref_exists(project, id) {
         return Err("That restore point isn't there anymore, or belongs to another branch.".into());
     }
-    if interrupted(project).is_none() {
+    if note(project).is_none() {
         ensure_idle(project)?;
     }
     ensure_editor_closed(project, "go back to a restore point")?;
@@ -571,8 +604,15 @@ pub fn restore(log: &Log, project: &Project, id: &str) -> Result<(), String> {
 /// otherwise the branch stays as it is now (only offered when Git isn't in the middle of it).
 pub fn resolve_interrupted(log: &Log, project: &Project, go_back: bool) -> Result<(), String> {
     let Some(i) = interrupted(project) else { return Ok(()) };
-    let dir = git_dir(project)?;
-    let mid_rebase = dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists();
+    let mid_rebase = i.mid_rebase;
+    if i.foreign {
+        if !go_back {
+            return Err("Git is still in the middle of a rebase another program started. Finish it there, or go back.".into());
+        }
+        ensure_editor_closed(project, "go back")?;
+        run_ok(log, project, &["rebase", "--abort"], "Couldn't stop the unfinished rebase.")?;
+        return Ok(());
+    }
     if go_back {
         ensure_editor_closed(project, "go back")?;
         if mid_rebase {
@@ -730,15 +770,39 @@ mod tests {
         let own = own_hashes(&p);
         // Like the hub stopping halfway: a restore point and the note, then a rebase that stops.
         let point = save_point(&log, &p, "feat/x", "Before squashing 2 commits").unwrap();
-        let note = Interrupted { label: "Before squashing 2 commits".into(), point, branch: "feat/x".into() };
+        let note = Interrupted { label: "Before squashing 2 commits".into(), point, branch: "feat/x".into(), ..Default::default() };
         std::fs::write(note_path(&p).unwrap(), serde_json::to_string(&note).unwrap()).unwrap();
         let todo = format!("pick {}\nbreak\npick {}\npick {}\n", own[2], own[1], own[0]);
         std::fs::write(work.join("todo.txt"), todo).unwrap();
         let editor = format!("sequence.editor=cp '{}'", work.join("todo.txt").display().to_string().replace('\\', "/"));
         sh(&work, &["-c", &editor, "rebase", "-i", &format!("{}^", own[2])]);
-        assert!(interrupted(&p).is_some());
+        assert!(interrupted(&p).is_some_and(|i| i.mid_rebase && !i.foreign));
+        // The page still loads mid-rebase, so its bar can offer to go back.
+        let o = crate::gitui::overview(&p).unwrap();
+        assert_eq!(o.branch, "feat/x");
+        assert!(o.repo_busy.is_some() && o.interrupted.is_some());
         assert!(squash(&log, &p, &own[..2], "x", "").unwrap_err().contains("didn't finish"));
         assert!(resolve_interrupted(&log, &p, false).unwrap_err().contains("middle"));
+        resolve_interrupted(&log, &p, true).unwrap();
+        assert!(interrupted(&p).is_none());
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
+        assert!(git::repo_busy(&p).is_none());
+    }
+
+    #[test]
+    fn offers_to_go_back_from_another_programs_rebase() {
+        let (work, p, log) = three("rw-foreign");
+        let head = sh(&work, &["rev-parse", "HEAD"]);
+        let own = own_hashes(&p);
+        let todo = format!("pick {}\nbreak\npick {}\npick {}\n", own[2], own[1], own[0]);
+        std::fs::write(work.join("todo.txt"), todo).unwrap();
+        let editor = format!("sequence.editor=cp '{}'", work.join("todo.txt").display().to_string().replace('\\', "/"));
+        sh(&work, &["-c", &editor, "rebase", "-i", &format!("{}^", own[2])]);
+        let o = crate::gitui::overview(&p).unwrap();
+        let i = o.interrupted.unwrap();
+        assert!(i.foreign && i.mid_rebase && i.point.is_empty());
+        assert_eq!((o.branch.as_str(), i.branch.as_str()), ("feat/x", "feat/x"));
+        assert!(resolve_interrupted(&log, &p, false).unwrap_err().contains("another program"));
         resolve_interrupted(&log, &p, true).unwrap();
         assert!(interrupted(&p).is_none());
         assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);

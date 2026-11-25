@@ -1017,10 +1017,18 @@ function banners(o: GitOverview) {
         h(
           "div",
           { class: "col gap-xs grow min0" },
-          h("strong", {}, `A change to the history didn't finish: ${what}`),
-          h("p", { class: "muted" }, "The hub or the computer stopped in the middle of it, so your branch may be half-changed. Go back to how it was right before, or keep it as it is now."),
+          h("strong", {}, o.interrupted.foreign ? "A rebase another Git program started didn't finish" : `A change to the history didn't finish: ${what}`),
+          h(
+            "p",
+            { class: "muted" },
+            o.interrupted.foreign
+              ? `Your branch ${o.interrupted.branch} is half-changed. Finish the rebase in that program, or go back to how the branch was before it started.`
+              : o.interrupted.midRebase
+                ? "The hub or the computer stopped in the middle of it, so your branch is half-changed. Go back to how it was right before."
+                : "The hub or the computer stopped in the middle of it, so your branch may be half-changed. Go back to how it was right before, or keep it as it is now.",
+          ),
         ),
-        h("button", { class: "btn small", disabled: !!g.working, onclick: () => resolveInterrupted(false) }, "Keep as it is"),
+        !o.interrupted.midRebase && h("button", { class: "btn small", disabled: !!g.working, onclick: () => resolveInterrupted(false) }, "Keep as it is"),
         h("button", { class: "btn small primary", disabled: !!g.working || o.editorRunning, title: o.editorRunning ? "Close Unreal Editor first" : "", onclick: () => resolveInterrupted(true) }, "Go back"),
       ),
     );
@@ -1057,7 +1065,7 @@ function banners(o: GitOverview) {
         h("button", { class: "btn small primary", disabled: blocked(), onclick: push }, icon("upload", 14), "Push and replace"),
       ),
     );
-  if (o.repoBusy) {
+  if (o.repoBusy && !o.interrupted?.midRebase) {
     const lockFile = o.repoBusy.includes("index.lock");
     out.push(
       h(
