@@ -211,7 +211,7 @@ pub fn rename_branch(log: &Log, project: &Project, new_name: &str) -> Result<Ren
         return Err(format!("{base} is the team's base branch, so it can't be renamed from here."));
     }
     if let Some(problem) = branch_name_problem(project, new_name) {
-        return Err(problem.into());
+        return Err(problem);
     }
     if is_base(new_name, &base) {
         return Err(format!("{base} is the team's base branch. Pick another name."));
@@ -1089,17 +1089,40 @@ fn is_branch_name(project: &Project, name: &str) -> bool {
 }
 
 /// What's wrong with `name` for a new branch, if anything.
-pub fn branch_name_problem(project: &Project, name: &str) -> Option<&'static str> {
+pub fn branch_name_problem(project: &Project, name: &str) -> Option<String> {
     if name.is_empty() {
-        return Some("Give the branch a name.");
+        return Some("Give the branch a name.".into());
     }
     if name.chars().any(char::is_whitespace) {
-        return Some("No spaces. Use dashes between words, like fix/save-menu-crash.");
+        return Some("No spaces. Use dashes between words, like fix/save-menu-crash.".into());
     }
     if !is_branch_name(project, name) {
-        return Some("Git doesn't accept that name. Use letters, numbers, dashes and slashes, like fix/save-menu-crash.");
+        return Some("Git doesn't accept that name. Use letters, numbers, dashes and slashes, like fix/save-menu-crash.".into());
+    }
+    let prefixes = branch_prefixes(project);
+    if !prefixes.is_empty() && !prefixes.iter().any(|p| name.strip_prefix(p.as_str()).and_then(|r| r.strip_prefix('/')).is_some_and(|r| !r.is_empty())) {
+        let kinds: Vec<String> = prefixes.iter().map(|p| format!("{p}/")).collect();
+        return Some(format!("The team's branches start with one of {}, like {}/my-work.", kinds.join(", "), prefixes[0]));
     }
     None
+}
+
+/// The kinds of branch the team set in `branch_prefixes` of [addons.git] in ue-dev-hub.toml
+/// (ue-dev-hub.local.toml next to it wins, as in the hub). Empty: any name goes. Entries that
+/// aren't plain words are left out, the same as on the page.
+pub fn branch_prefixes(project: &Project) -> Vec<String> {
+    let Some(dir) = project.uproject.parent() else { return vec![] };
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok().and_then(|t| t.parse::<toml::Table>().ok());
+    let list = |t: Option<toml::Table>| t.and_then(|t| t.get("addons")?.get("git")?.get("branch_prefixes")?.as_array().cloned());
+    let Some(list) = list(read("ue-dev-hub.local.toml")).or_else(|| list(read("ue-dev-hub.toml"))) else { return vec![] };
+    let mut out: Vec<String> = vec![];
+    for p in list.iter().filter_map(|v| v.as_str()) {
+        let plain = p.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if plain && !out.iter().any(|o| o == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
 }
 
 /// Downloads the art and audio files a checkout of `target` needs before switching, so a
@@ -1136,7 +1159,7 @@ fn switch(log: &Log, project: &Project, args: &[&str], name: &str) -> Result<Vec
 
 pub fn create_branch(log: &Log, project: &Project, name: &str) -> Result<Vec<String>, String> {
     if let Some(problem) = branch_name_problem(project, name) {
-        return Err(problem.into());
+        return Err(problem);
     }
     ensure_idle(project)?;
     ensure_editor_closed(project, "make a branch")?;
@@ -1934,6 +1957,28 @@ pub(crate) mod tests {
         assert_eq!((files[3].path.as_str(), files[3].kind.as_str(), files[3].staged), ("Con flict.txt", "C", false));
         assert!(files[4].submodule && !files[0].submodule);
         assert_eq!((files[5].path.as_str(), files[5].kind.as_str(), files[5].staged), ("Untracked file.txt", "U", false));
+    }
+
+    #[test]
+    fn keeps_to_the_teams_kinds_of_branch_when_it_set_them() {
+        let work = scenario("prefixes");
+        let p = project(&work);
+        let log = Log::default();
+        let team = std::fs::read_to_string(work.join("ue-dev-hub.toml")).unwrap();
+        std::fs::write(work.join("ue-dev-hub.toml"), format!("{team}\n[addons.git]\nbranch_prefixes = [\"feat\", \"fix\", \"bad entry\"]\n")).unwrap();
+        assert_eq!(branch_prefixes(&p), ["feat", "fix"]);
+        for bad in ["chore/x", "my-work", "feature/x", "feat-x"] {
+            let problem = branch_name_problem(&p, bad).unwrap_or_default();
+            assert!(problem.contains("feat/, fix/"), "{bad}: {problem}");
+        }
+        assert_eq!(branch_name_problem(&p, "fix/save-menu-crash"), None);
+        assert!(create_branch(&log, &p, "wip/x").is_err());
+        create_branch(&log, &p, "feat/new-thing").unwrap();
+        // ue-dev-hub.local.toml wins, as in the hub.
+        std::fs::write(work.join("ue-dev-hub.local.toml"), "[addons.git]\nbranch_prefixes = [\"wip\"]\n").unwrap();
+        assert_eq!(branch_prefixes(&p), ["wip"]);
+        std::fs::write(work.join("ue-dev-hub.local.toml"), "[addons.git]\nbranch_prefixes = []\n").unwrap();
+        assert_eq!(branch_name_problem(&p, "anything-goes"), None);
     }
 
     #[test]
