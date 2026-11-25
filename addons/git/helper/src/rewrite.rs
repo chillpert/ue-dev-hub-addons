@@ -16,7 +16,7 @@
 //!   stash first, so nothing is ever thrown away.
 
 use crate::gitui::{
-    check_hash, current_branch, ensure_editor_closed, ensure_idle, git_dir, is_base, read, read_ok, ref_exists, remote_ref, run, run_ok,
+    check_hash, current_branch, ensure_editor_closed, ensure_idle, git_dir, is_base, read, read_ok, read_raw, ref_exists, remote_ref, run, run_ok,
 };
 use crate::hub::{Log, Project, git};
 use serde::{Deserialize, Serialize};
@@ -106,30 +106,93 @@ pub fn landed(project: &Project) -> HashSet<String> {
 }
 
 /// Commits of `rev` that aren't on `target` but whose changes all are, though not as copies:
-/// a pull request merged with "Squash and merge" put them there as one new commit. The longest
-/// run from the oldest one up, newest first.
+/// a pull request merged with "Squash and merge" put them there as one new commit. Everything
+/// up to the newest commit whose state is all on `target`, newest first.
+///
+/// Older commits of that run needn't be on `target` by themselves: when a later commit of the
+/// pull request rewrote their lines, only the later version is there. So this looks for the
+/// newest such commit, not for the longest run of them from the bottom.
 pub fn squashed_into(project: &Project, target: &str, rev: &str) -> Vec<String> {
     // Without new commits on the base branch, nothing of yours can have reached it.
     if read(project, &["merge-base", "--is-ancestor", target, rev]).is_ok_and(|o| o.ok) {
         return vec![];
     }
-    let Ok(tree) = read_ok(project, &["rev-parse", &format!("{target}^{{tree}}")], "") else { return vec![] };
-    let tree = tree.trim().to_string();
     let commits: Vec<String> = read_ok(project, &["rev-list", "--reverse", rev, &format!("^{target}"), "--"], "")
         .map(|o| o.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
         .unwrap_or_default();
     if commits.is_empty() || commits.len() > 1000 {
         return vec![];
     }
-    // Merging the commit into the base branch changes nothing: it's all there.
-    let contained = |c: &str| read(project, &["merge-tree", "--write-tree", "--no-messages", target, c]).is_ok_and(|o| o.ok && o.stdout.trim() == tree);
-    // The first `lo` commits are contained; from `hi` on they aren't.
-    let (mut lo, mut hi) = (0, commits.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if contained(&commits[mid - 1]) { lo = mid } else { hi = mid - 1 }
+    let linear = read_ok(project, &["rev-list", "--merges", "-1", rev, &format!("^{target}"), "--"], "").is_ok_and(|o| o.trim().is_empty());
+    let newest = if linear { newest_contained_linear(project, target, rev, &commits) } else { newest_contained_merging(project, target, &commits) };
+    newest.map(|n| commits[..=n].iter().rev().cloned().collect()).unwrap_or_default()
+}
+
+/// Entries of `git diff --raw -z` or `git log --raw -z --format=%x01%H`: (old, new, path), where
+/// a version is the file's mode and blob. A commit is a row with empty versions and its hash.
+fn raw_entries(out: &str) -> Vec<(String, String, String)> {
+    let mut rows = vec![];
+    let mut it = out.split('\0');
+    while let Some(tok) = it.next() {
+        let tok = tok.trim_start_matches('\n');
+        if let Some(hash) = tok.strip_prefix('\u{1}') {
+            rows.push((String::new(), String::new(), hash.to_string()));
+        } else if let Some(meta) = tok.strip_prefix(':') {
+            let f: Vec<&str> = meta.split(' ').collect();
+            let path = it.next().unwrap_or_default().to_string();
+            if f.len() >= 4 {
+                rows.push((format!("{} {}", f[0], f[2]), format!("{} {}", f[1], f[3]), path));
+            }
+        }
     }
-    commits[..lo].iter().rev().cloned().collect()
+    rows
+}
+
+/// For a branch without merge commits: walks its changes once, oldest first, keeping the files
+/// where the branch differs both from where it started and from `target`. A commit after which
+/// there are none is all on `target`: merging it would change nothing.
+fn newest_contained_linear(project: &Project, target: &str, rev: &str, commits: &[String]) -> Option<usize> {
+    let fork = read_ok(project, &["merge-base", target, rev], "").ok()?.trim().to_string();
+    let diff = read_raw(project, &["diff", "--raw", "-z", "--no-renames", "--no-abbrev", &fork, target], "").ok()?;
+    let on_target: HashMap<String, String> = raw_entries(&diff).into_iter().map(|(_, new, path)| (path, new)).collect();
+    let range = format!("{fork}..{rev}");
+    let log = read_raw(project, &["log", "--reverse", "--raw", "-z", "--no-renames", "--no-abbrev", "--format=%x01%H", &range, "--"], "").ok()?;
+    let mut start: HashMap<String, String> = HashMap::new();
+    let mut differ: HashSet<String> = HashSet::new();
+    let (mut newest, mut index) = (None, None::<usize>);
+    for (old, new, path) in raw_entries(&log) {
+        if old.is_empty() {
+            if index.is_some() && differ.is_empty() {
+                newest = index;
+            }
+            let i = index.map_or(0, |i| i + 1);
+            // Not the commits the caller counted: claim nothing.
+            if commits.get(i) != Some(&path) {
+                return None;
+            }
+            index = Some(i);
+            continue;
+        }
+        let first = start.entry(path.clone()).or_insert(old).clone();
+        let wanted = on_target.get(&path).unwrap_or(&first);
+        if new != first && &new != wanted {
+            differ.insert(path);
+        } else {
+            differ.remove(&path);
+        }
+    }
+    if index.is_some_and(|i| i + 1 == commits.len()) && differ.is_empty() {
+        newest = index;
+    }
+    newest
+}
+
+/// For a branch with merge commits: asks Git, newest commit first, whether merging it into
+/// `target` would change anything.
+fn newest_contained_merging(project: &Project, target: &str, commits: &[String]) -> Option<usize> {
+    let tree = read_ok(project, &["rev-parse", &format!("{target}^{{tree}}")], "").ok()?.trim().to_string();
+    let contained = |c: &str| read(project, &["merge-tree", "--write-tree", "--no-messages", target, c]).is_ok_and(|o| o.ok && o.stdout.trim() == tree);
+    (0..commits.len()).rev().find(|&i| contained(&commits[i]))
 }
 
 /// Takes commits whose changes are on the base branch already (squashed there) off the bottom
@@ -1210,6 +1273,38 @@ mod tests {
         sh(&seed, &["commit", "-qm", "Develop moves"]);
         sh(&seed, &["push", "-q", "origin", "develop"]);
         sh(work, &["fetch", "-q", "origin"]);
+    }
+
+    #[test]
+    fn finds_squashed_commits_whose_lines_a_later_one_rewrote() {
+        let work = scenario("rw-squash-rewrite");
+        let p = project(&work);
+        let log = Log::default();
+        commit_file(&log, &p, "S.txt", b"one\n");
+        commit_file(&log, &p, "S.txt", b"two\n");
+        let pr = own_hashes(&p);
+        // "Squash and merge" of both: develop only has the second version.
+        let seed = work.parent().unwrap().join("seed");
+        sh(&seed, &["checkout", "-q", "develop"]);
+        sh(&seed, &["pull", "-q", "origin", "develop"]);
+        write(&seed, "S.txt", b"two\n");
+        sh(&seed, &["add", "-A"]);
+        sh(&seed, &["commit", "-qm", "S (#1)"]);
+        sh(&seed, &["push", "-q", "origin", "develop"]);
+        sh(&work, &["fetch", "-q", "origin"]);
+        let target = "refs/remotes/origin/develop";
+        // With 0, 1 and 2 new commits on top, the pull request's commits are found every time.
+        assert_eq!(squashed_into(&p, target, "HEAD"), pr);
+        commit_file(&log, &p, "E1.txt", b"e\n");
+        assert_eq!(squashed_into(&p, target, "HEAD"), pr);
+        commit_file(&log, &p, "E2.txt", b"e\n");
+        assert_eq!(squashed_into(&p, target, "HEAD"), pr);
+        // A new commit that changes the file again isn't on develop.
+        commit_file(&log, &p, "S.txt", b"three\n");
+        assert_eq!(squashed_into(&p, target, "HEAD"), pr);
+        let r = crate::gitui::pull(&log, &p, false).unwrap();
+        assert!(r["backup"].as_str().is_some_and(|b| !b.is_empty()), "{r}");
+        assert_eq!(subjects(&p)[..4], ["Change S.txt", "Change E2.txt", "Change E1.txt", "S (#1)"]);
     }
 
     #[test]
