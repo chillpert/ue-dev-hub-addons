@@ -1433,7 +1433,11 @@ pub fn stash_pop(log: &Log, project: &Project, id: &str) -> Result<(), String> {
     }
     ensure_editor_closed(project, "bring back a stash")?;
     let r = stash_ref(project, id)?;
-    run_ok(log, project, &["stash", "pop", &r], "Couldn't bring the stash back. It's still in the list, so nothing is lost.")?;
+    // With what was ticked ticked again; Git refuses that when the ticked part no longer fits,
+    // without changing anything, and then the files come back unticked.
+    if !run(log, project, &["stash", "pop", "--index", &r])?.ok {
+        run_ok(log, project, &["stash", "pop", &r], "Couldn't bring the stash back. It's still in the list, so nothing is lost.")?;
+    }
     Ok(())
 }
 
@@ -1999,6 +2003,21 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(kept.join("Map.umap")).unwrap(), vec![9, 9, 9]);
         let aside = work.join(".git/ue-dev-hub/discarding");
         assert!(!aside.exists() || std::fs::read_dir(&aside).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_stash_comes_back_with_its_ticks() {
+        let work = scenario("stashticks");
+        let p = project(&work);
+        let log = Log::default();
+        write(&work, "Notes.txt", b"ticked\n");
+        write(&work, "Other.txt", b"not ticked\n");
+        stage(&log, &p, &["Notes.txt".into()]).unwrap();
+        stash_push(&log, &p, "Both", None).unwrap();
+        let id = stashes(&p).unwrap()[0].id.clone();
+        stash_pop(&log, &p, &id).unwrap();
+        assert_eq!(staged_paths(&p), vec!["Notes.txt".to_string()]);
+        assert!(changes(&p).unwrap().iter().any(|f| f.path == "Other.txt" && !f.staged));
     }
 
     #[test]
