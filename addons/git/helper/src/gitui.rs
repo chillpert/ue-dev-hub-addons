@@ -526,13 +526,19 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             }
         };
         let refs = Refs::read(project)?;
-        let on_base = is_base(&branch, &base_branch);
         let on_server = refs.has(&remote_ref(&branch));
+        // A base branch that isn't on the server yet (a new repository) takes its first commit
+        // and its first push from here, like any branch.
+        let on_base = is_base(&branch, &base_branch) && on_server;
         // A branch with no commits yet has no ref, and nothing to compare.
         let (ahead, incoming) = if refs.has(&format!("refs/heads/{branch}")) {
             let target = git::update_target(on_base, &base_branch);
             let incoming = refs.has(&target).then(|| s.spawn(move || count_revs(project, &[target, "^HEAD".into()])));
-            let ahead = count_revs(project, &refs.unpushed_revs(project, &branch))?;
+            let ahead = if is_base(&branch, &base_branch) && !on_server {
+                count_revs(project, &["HEAD".into()])?
+            } else {
+                count_revs(project, &refs.unpushed_revs(project, &branch))?
+            };
             let incoming = match incoming {
                 Some(t) => t.join().map_err(|_| "Couldn't compare your branch with the server.".to_string())??,
                 None => 0,
@@ -823,7 +829,9 @@ fn commit_with(log: &Log, project: &Project, summary: &str, body: &str, ticked: 
     ensure_idle(project)?;
     let branch = current_branch(project)?;
     let base = project.default_branch();
-    if is_base(&branch, &base) {
+    // In a new, empty repository the first commit starts the base branch: until it exists,
+    // there's nothing to make a branch from.
+    if is_base(&branch, &base) && has_head(project) {
         return Err(format!("You can't commit to {base}. Changes reach {base} only through a pull request. Make a branch first; your changes come with you."));
     }
     let summary = summary.trim();
@@ -908,7 +916,9 @@ fn push_checks(project: &Project) -> Result<String, String> {
     ensure_idle(project)?;
     let branch = current_branch(project)?;
     let base = project.default_branch();
-    if is_base(&branch, &base) {
+    // The base branch goes to the server once, when it isn't there yet (a new repository);
+    // after that, changes reach it only through pull requests.
+    if is_base(&branch, &base) && (!has_head(project) || on_server(&Log::default(), project, &branch)?) {
         return Err(format!("You can't push to {base}. Changes reach {base} only through a pull request."));
     }
     if project.config.git.push == "never" {
@@ -1136,6 +1146,9 @@ pub fn create_branch(log: &Log, project: &Project, name: &str) -> Result<Vec<Str
         log.info(format!("Couldn't download the latest {base}, so the branch starts from the last known one."));
     }
     let start = base_ref(project);
+    if !ref_exists(project, &start) {
+        return Err(format!("{base} has no commits yet, so there's nothing to start a branch from. Make the first commit on {base}; after that, work goes on branches."));
+    }
     if online {
         lfs_prefetch(log, project, &start, &format!("the latest {base}"))?;
     }
@@ -1332,6 +1345,9 @@ pub fn stash_push(log: &Log, project: &Project, name: &str, paths: Option<Vec<St
     };
     if changes(project)?.is_empty() {
         return Err("There are no changes to stash.".into());
+    }
+    if !has_head(project) {
+        return Err("Git can only stash once the branch has a commit. Commit something first.".into());
     }
     ensure_editor_closed(project, "stash changes")?;
     // Git only stashes a path it finds in the index or on disk. A ticked rename's old name is in
@@ -1811,6 +1827,36 @@ pub(crate) mod tests {
         sh(&seed, &["add", "-A"]);
         sh(&seed, &["commit", "-qm", "Teammate change"]);
         sh(&seed, &["push", "-q", "origin", "develop"]);
+    }
+
+    #[test]
+    fn a_new_repository_gets_its_first_commit_and_push_on_the_base_branch() {
+        let root = temp("empty");
+        let origin = root.join("origin.git");
+        sh(&root, &["init", "-q", "--bare", "-b", "develop", origin.to_str().unwrap()]);
+        sh(&root, &["clone", "-q", "-c", "core.autocrlf=false", origin.to_str().unwrap(), "work"]);
+        let work = root.join("work");
+        configure(&work);
+        project_files(&work);
+        let p = project(&work);
+        let log = Log::default();
+        let o = overview(&p).unwrap();
+        assert!(!o.on_base && o.branch == "develop", "{:?}", (o.on_base, &o.branch));
+        assert!(create_branch(&log, &p, "feat/first").unwrap_err().contains("no commits yet"));
+        assert!(stash_push(&log, &p, "x", None).unwrap_err().contains("Commit something first"));
+        stage(&log, &p, &["Game.uproject".into(), "ue-dev-hub.toml".into()]).unwrap();
+        commit_ticked(&log, &p, "First commit", "").unwrap();
+        assert_eq!(overview(&p).unwrap().ahead, 1);
+        // Only the very first commit goes on the base branch.
+        write(&work, "Notes.txt", b"n\n");
+        stage(&log, &p, &["Notes.txt".into()]).unwrap();
+        assert!(commit_ticked(&log, &p, "Second", "").unwrap_err().contains("can't commit to develop"));
+        // It goes to the server once; after that, only through pull requests.
+        assert!(push(&log, &p).unwrap().published);
+        assert!(overview(&p).unwrap().on_base);
+        assert!(push(&log, &p).unwrap_err().contains("can't push to develop"));
+        create_branch(&log, &p, "feat/first").unwrap();
+        commit_ticked(&log, &p, "Second", "").unwrap();
     }
 
     #[test]
