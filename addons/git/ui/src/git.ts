@@ -3274,7 +3274,7 @@ async function discardMany(files: FileChange[], where?: string) {
 async function removeIndexLock() {
   const ok = await confirmDialog(
     "Remove the lock file?",
-    "Only do this if no other Git program is open. The hub checks that no Git is running before it removes the file.\n\nA lock left behind by a crash is safe to remove.",
+    "Only do this if no other Git program is open. The hub checks that no Git program still uses this lock file before it removes it.\n\nA lock left behind by a crash is safe to remove.",
     "Remove lock file",
     true,
   );

@@ -118,7 +118,7 @@ pub mod proc {
     use std::time::Duration;
     #[cfg(test)]
     pub use ue_dev_hub_addon::cmd::run;
-    pub use ue_dev_hub_addon::cmd::{Output, capture, command, is_running, run_timeout};
+    pub use ue_dev_hub_addon::cmd::{Output, capture, command, run_timeout};
 
     /// Runs `cmd`, sending its output to the log. With `idle`, it's stopped once it shows no
     /// progress for that long.

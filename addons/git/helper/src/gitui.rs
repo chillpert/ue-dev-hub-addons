@@ -1664,10 +1664,30 @@ pub fn remove_index_lock(project: &Project) -> Result<(), String> {
     if meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(30)) {
         return Err(busy.into());
     }
-    if proc::is_running("git.exe") {
+    if lock_in_use(project, &lock) {
         return Err(busy.into());
     }
     std::fs::remove_file(&lock).map_err(|e| format!("Couldn't remove {}: {e}", lock.display()))
+}
+
+/// Whether a Git process is still working on this repository's lock file. Other Git processes
+/// on the computer (editors and other programs check their own repositories all the time) don't
+/// count.
+#[cfg(windows)]
+fn lock_in_use(_project: &Project, lock: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    // While Git writes the lock file, it holds it open; nobody else may open it exclusively then.
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(lock).is_err()
+}
+
+#[cfg(not(windows))]
+fn lock_in_use(project: &Project, _lock: &Path) -> bool {
+    // A Git process working anywhere inside this repository.
+    let Ok(dir) = std::fs::read_dir("/proc") else { return true };
+    dir.flatten().any(|e| {
+        let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
+        comm.trim().starts_with("git") && std::fs::read_link(e.path().join("cwd")).is_ok_and(|cwd| cwd.starts_with(&project.root))
+    })
 }
 
 // ---------- Locks (listing; locking and unlocking are in locks.rs) ----------
@@ -2198,7 +2218,17 @@ pub(crate) mod tests {
         // A fresh lock is never removed: it may be in use.
         assert!(remove_index_lock(&p).is_err());
         assert!(work.join(".git/index.lock").exists());
-        std::fs::remove_file(work.join(".git/index.lock")).unwrap();
+        // An old lock that a program still holds open stays too; once nothing holds it, it goes,
+        // whatever Git runs elsewhere on the computer.
+        let old = std::time::SystemTime::now() - Duration::from_secs(120);
+        let held = std::fs::File::options().write(true).open(work.join(".git/index.lock")).unwrap();
+        held.set_modified(old).unwrap();
+        if cfg!(windows) {
+            assert!(remove_index_lock(&p).is_err());
+        }
+        drop(held);
+        remove_index_lock(&p).unwrap();
+        assert!(!work.join(".git/index.lock").exists());
     }
 
     #[test]
