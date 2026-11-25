@@ -1,0 +1,112 @@
+import hubdrv as H
+from hubdrv import *
+
+TM = SCRATCH / "teammate"
+if not TM.exists():
+    e = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1")
+    subprocess.run(["git", "clone", "-q", "https://github.com/chillpert/GitAddonTest.git", str(TM)], env=e, check=True)
+    git("config", "user.name", "Ben Designer", cwd=TM)
+    git("config", "user.email", "ben.designer@example.com", cwd=TM)
+git("fetch", "-q", "origin", cwd=TM)
+
+h = Helper()
+import time as _t
+_w = write
+def write(rel, text, cwd=None):
+    if cwd == TM: text = text.rstrip(chr(10)) + " %s" % _t.time() + chr(10)
+    return _w(rel, text, cwd=cwd)
+git("reset", "-q", "--hard"); git("clean", "-fdq"); git("stash", "clear")
+reset_to("develop")
+for b in ["feat/changes-test", "feat/push-test", "feat/renamed-push-test", "fix/delete-me"]:
+    git("branch", "-D", b)
+    git("push", "-q", "origin", "--delete", b)
+git("fetch", "-q", "--prune")
+
+print("=== B1 createBranch from a feature branch: where does it start?")
+git("switch", "-q", "feat/weather-system")
+show("createBranch", h.call("createBranch", {"name": "feat/push-test"}))
+print("base of new branch == develop?", out("rev-parse", "HEAD") == out("rev-parse", "develop"), out("log", "-1", "--format=%s"))
+show("createBranch existing", h.call("createBranch", {"name": "feat/push-test"}))
+show("createBranch develop", h.call("createBranch", {"name": "develop"}))
+show("createBranch no prefix", h.call("createBranch", {"name": "push-test"}))
+show("createBranch bad prefix", h.call("createBranch", {"name": "hotfix/x"}))
+show("createBranch upper", h.call("createBranch", {"name": "feat/Big-Thing"}))
+
+print("=== B2 push new branch, push again, push develop")
+write("Docs/push-test.txt", "one\n")
+h.call("stage", {"paths": ["Docs/push-test.txt"]})
+show("commit", h.call("commit", {"summary": "Push test one", "body": "", "paths": ["Docs/push-test.txt"]}))
+show("push (publish)", h.call("push"))
+print("upstream:", out("rev-parse", "--abbrev-ref", "@{u}"), "server==local", out("rev-parse", "origin/feat/push-test") == out("rev-parse", "HEAD"))
+show("push again", h.call("push"))
+ok, ov, _ = h.call("overview")
+print({k: ov[k] for k in ["ahead", "onServer", "incoming", "replacesOnServer"]})
+
+print("=== B3 push refused when teammate pushed to the same branch")
+git("fetch", "-q", "origin", cwd=TM)
+git("switch", "-q", "-c", "feat/push-test", "origin/feat/push-test", cwd=TM)
+write("Docs/teammate.txt", "from ben\n", cwd=TM)
+git("add", "-A", cwd=TM); git("commit", "-q", "-m", "Teammate adds a note", cwd=TM); git("push", "-q", "origin", "feat/push-test", cwd=TM)
+write("Docs/push-test.txt", "two\n")
+h.call("stage", {"paths": ["Docs/push-test.txt"]})
+h.call("commit", {"summary": "Push test two", "body": "", "paths": ["Docs/push-test.txt"]})
+show("push with foreign server commit", h.call("push"))
+print(state(), "server head:", out("ls-remote", "origin", "refs/heads/feat/push-test"))
+ok, ov, _ = h.call("overview")
+print({k: ov[k] for k in ["ahead", "onServer", "incoming", "replacesOnServer"]})
+
+print("=== B4 pull (update) on the feature branch: brings teammate's commit? develop moved too")
+git("switch", "-q", "develop", cwd=TM); git("pull", "-q", cwd=TM)
+write("Docs/develop-news.txt", "develop moved\n", cwd=TM)
+git("add", "-A", cwd=TM); git("commit", "-q", "-m", "Develop moves on", cwd=TM); git("push", "-q", "origin", "develop", cwd=TM)
+show("pull push=false", h.call("pull", {"push": False}))
+print(git("log", "--oneline", "-6", "--graph").stdout)
+print("teammate commit kept locally?", "Teammate adds a note" in out("log", "--format=%s", "-20"))
+show("push after update", h.call("push"))
+print("server log:", git("log", "--oneline", "-5", "origin/feat/push-test").stdout)
+
+print("=== B5 pushPlan / pushUpTo a middle commit")
+for i in (3, 4, 5):
+    write("Docs/push-test.txt", f"{i}\n")
+    h.call("stage", {"paths": ["Docs/push-test.txt"]})
+    h.call("commit", {"summary": f"Push test {i}", "body": "", "paths": ["Docs/push-test.txt"]})
+mid = out("rev-parse", "--short", "HEAD~1")
+show("pushPlan", h.call("pushPlan", {"hash": mid}))
+show("pushUpTo", h.call("pushUpTo", {"hash": mid}))
+print("server at", out("ls-remote", "origin", "refs/heads/feat/push-test")[:7], "mid", mid)
+show("pushUpTo develop commit", h.call("pushUpTo", {"hash": out("rev-parse", "--short", "develop~3")}))
+show("pushUpTo garbage", h.call("pushUpTo", {"hash": "--force"}))
+
+print("=== B6 renameBranch a pushed branch")
+show("rename", h.call("renameBranch", {"name": "feat/renamed-push-test"}))
+print(state(), "upstream:", git("rev-parse", "--abbrev-ref", "@{u}").stdout.strip(), git("rev-parse", "--abbrev-ref", "@{u}").stderr.strip())
+print("server branches:", out("ls-remote", "--heads", "origin"))
+show("push after rename", h.call("push"))
+print("server branches:", out("ls-remote", "--heads", "origin"))
+show("rename develop?", (h.call("switchBranch", {"name": "develop"}), h.call("renameBranch", {"name": "feat/x"}))[1])
+show("switch back", h.call("switchBranch", {"name": "feat/renamed-push-test"}))
+show("rename to develop", h.call("renameBranch", {"name": "develop"}))
+show("rename to existing", h.call("renameBranch", {"name": "feat/weather-system"}))
+
+print("=== B7 deleteBranch with unpushed work; deletedBranches; restoreBranch")
+git("switch", "-q", "develop")
+git("switch", "-q", "-c", "fix/delete-me")
+write("Docs/delete-me.txt", "precious\n"); git("add", "-A"); git("commit", "-q", "-m", "Precious unpushed work")
+precious = out("rev-parse", "HEAD")
+show("delete current", h.call("deleteBranch", {"name": "fix/delete-me", "here": True, "server": False}))
+git("switch", "-q", "develop")
+show("delete unpushed no allowLoss", h.call("deleteBranch", {"name": "fix/delete-me", "here": True, "server": False}))
+show("delete unpushed allowLoss", h.call("deleteBranch", {"name": "fix/delete-me", "here": True, "server": False, "allowLoss": True}))
+ok, d, _ = show("deletedBranches", h.call("deletedBranches"))
+rid = d[0]["id"] if ok and d else None
+show("restoreBranch", h.call("restoreBranch", {"id": rid}))
+print("restored at precious?", out("rev-parse", "fix/delete-me") == precious)
+show("delete develop", h.call("deleteBranch", {"name": "develop", "here": True, "server": True}))
+
+print("=== B8 delete on server with stale expectServer")
+show("delete renamed here+server bad expect", h.call("deleteBranch", {"name": "feat/renamed-push-test", "here": True, "server": True, "allowLoss": True, "expectServer": "0000000"}))
+srv = out("ls-remote", "origin", "refs/heads/feat/renamed-push-test")[:40]
+show("delete renamed here+server", h.call("deleteBranch", {"name": "feat/renamed-push-test", "here": True, "server": True, "allowLoss": True, "expectServer": srv}))
+print("server branches:", out("ls-remote", "--heads", "origin"))
+print(state())
+h.close()

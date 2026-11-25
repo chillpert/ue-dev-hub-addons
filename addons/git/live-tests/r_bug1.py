@@ -1,0 +1,20 @@
+import time, threading
+from hubdrv import *
+h = Helper(); d = git_dir()
+git("switch", "-q", "feat/stale")
+git("-c", "sequence.editor=sed -i -e '1a break'", "rebase", "-i", "HEAD~3")
+ok, ov, _ = h.call("overview"); print("foreign: overview ok", ok, ov["branch"] if ok else ov, ov.get("interrupted") if ok else "")
+show("keep (foreign)", h.call("resolveInterrupted", {"goBack": False}))
+show("go back (foreign)", h.call("resolveInterrupted", {"goBack": True})); print(state())
+git("switch", "-q", "feat/long-branch"); git("reset", "-q", "--hard", "origin/feat/long-branch")
+own = h.call("history", {"limit": 200})[1]["own"]
+h2 = Helper()
+threading.Thread(target=lambda: h2.call("reword", {"hash": own[-1], "summary": "cut off"}), daemon=True).start()
+t = time.time()
+while not (d / "rebase-merge").exists() and time.time() - t < 120: time.sleep(0.02)
+time.sleep(0.3); subprocess.run(["taskkill", "/F", "/T", "/PID", str(h2.p.pid)], capture_output=True); time.sleep(2)
+ok, ov, _ = h.call("overview"); print("cut off: overview ok", ok, ov["branch"] if ok else ov, ov.get("interrupted") if ok else "")
+show("keep (mid)", h.call("resolveInterrupted", {"goBack": False}))
+show("go back", h.call("resolveInterrupted", {"goBack": True}))
+print(state(), "head==server", out("rev-parse", "HEAD") == out("rev-parse", "origin/feat/long-branch"))
+h.close()
