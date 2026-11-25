@@ -115,6 +115,9 @@ pub struct Overview {
     pub interrupted: Option<crate::rewrite::Interrupted>,
     /// The server has commits of this branch that were changed here: Push replaces them.
     pub replaces_on_server: bool,
+    /// Commits on the server's copy of the branch that aren't here and aren't yours from before
+    /// a change: a teammate's, or pushed from another computer. Push and Update wait for them.
+    pub server_only: usize,
     /// Commits of this branch that are on the base branch already as copies.
     pub landed: usize,
     /// An older commit is checked out instead of a branch.
@@ -516,6 +519,7 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
                     push_policy: project.config.git.push.clone(),
                     interrupted: crate::rewrite::interrupted(project),
                     replaces_on_server: false,
+                    server_only: 0,
                     landed: 0,
                     detached: d,
                 });
@@ -538,6 +542,7 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             (0, 0)
         };
         let files = files.join().map_err(|_| "Couldn't read your changes.".to_string())??;
+        let server = if on_server { crate::rewrite::server_state(project) } else { None };
         Ok(Overview {
             root: project.root.display().to_string(),
             branches: refs.local_branches(),
@@ -550,7 +555,8 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             strategy: project.config.git.update.clone(),
             push_policy: project.config.git.push.clone(),
             interrupted: crate::rewrite::interrupted(project),
-            replaces_on_server: on_server && crate::rewrite::replaces_on_server(project),
+            replaces_on_server: matches!(server, Some((gone, 0)) if gone > 0),
+            server_only: server.map(|(_, foreign)| foreign).unwrap_or(0),
             landed: crate::rewrite::landed(project).len(),
             detached: None,
             branch,
@@ -998,7 +1004,7 @@ fn push_rev(log: &Log, project: &Project, rev: &str, expect: Option<&str>) -> Re
         run_streamed(log, project, &["push", "--progress", &lease, "origin", &refspec], "Couldn't push. Your branch on the server changed meanwhile, or the connection dropped. Press Check, then try again.")?;
     } else {
         return Err(format!(
-            "Your branch '{branch}' on the server has {server_only} commit(s) that aren't on this computer, probably pushed from another computer or by a teammate. Pushing would overwrite them, so it's blocked."
+            "Your branch '{branch}' on the server has {server_only} commit(s) that aren't on this computer, probably pushed from another computer or by a teammate. Pushing would overwrite them, so it's blocked. Get them first (the button at the top of the page), then push."
         ));
     }
     if whole {
@@ -1059,7 +1065,7 @@ pub fn branch_name_problem(project: &Project, name: &str) -> Option<&'static str
 
 /// Downloads the art and audio files a checkout of `target` needs before switching, so a
 /// dropped connection fails here, with nothing changed, instead of halfway through the switch.
-fn lfs_prefetch(log: &Log, project: &Project, target: &str, what: &str) -> Result<(), String> {
+pub(crate) fn lfs_prefetch(log: &Log, project: &Project, target: &str, what: &str) -> Result<(), String> {
     if !read(project, &["lfs", "version"]).is_ok_and(|o| o.ok) {
         return Ok(());
     }

@@ -35,6 +35,8 @@ export interface GitOverview {
   interrupted: { label: string; point: string; branch: string; midRebase: boolean; foreign: boolean } | null;
   /** The server has commits of this branch that were changed here: Push replaces them. */
   replacesOnServer: boolean;
+  /// Commits on the server's copy of the branch that aren't here and aren't yours from before a change.
+  serverOnly: number;
   /** Commits of this branch that are on the base branch already as copies, with other hashes. */
   landed: number;
   /** An older commit is checked out instead of a branch. `branch` is then the one to go back to. */
@@ -305,6 +307,7 @@ export const api = {
   gitDropCommits: (hashes: string[]) => step<string>("Removing commits", "dropCommits", { hashes }),
   gitUndoCommits: (hash: string) => step<string>("Undoing commits", "undoCommits", { hash }),
   gitRestore: (id: string) => step<void>("Going back to a restore point", "restore", { id }),
+  gitGetServerCommits: () => step<string>("Getting the commits from the server", "getServerCommits", {}),
   gitResolveInterrupted: (goBack: boolean) => step<void>("Finishing an interrupted change", "resolveInterrupted", { goBack }),
   gitRestorePoints: () => read<RestorePoint[]>("restorePoints"),
   gitCommitDetails: (hash: string) => read<CommitDetails>("commitDetails", { hash }),

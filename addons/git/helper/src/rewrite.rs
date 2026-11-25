@@ -210,7 +210,7 @@ fn save_point(log: &Log, project: &Project, branch: &str, label: &str) -> Result
     }
     let mut labels = read_labels(project);
     labels.0.insert(name.clone(), (label.to_string(), now.timestamp()));
-    prune(log, project, &dir, &mut labels);
+    prune(log, project, branch, &dir, &mut labels);
     write_labels(project, &labels);
     Ok(name)
 }
@@ -221,8 +221,18 @@ fn point_refs(project: &Project, dir: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn prune(log: &Log, project: &Project, dir: &str, labels: &mut Labels) {
-    for old in point_refs(project, dir).iter().skip(KEEP) {
+/// Whether `point` holds commits that are on the server's copy of `branch` but not here. Those
+/// backups are how Push and Update tell your own earlier commits from a teammate's, so they're
+/// never pruned while that's so.
+fn marks_server_commits(project: &Project, branch: &str, point: &str) -> bool {
+    let remote = remote_ref(branch);
+    let Ok(base) = read(project, &["merge-base", point, &remote]) else { return false };
+    let base = base.stdout.trim();
+    !base.is_empty() && !read(project, &["merge-base", "--is-ancestor", base, "HEAD"]).is_ok_and(|o| o.ok)
+}
+
+fn prune(log: &Log, project: &Project, branch: &str, dir: &str, labels: &mut Labels) {
+    for old in point_refs(project, dir).iter().skip(KEEP).filter(|r| !marks_server_commits(project, branch, r)) {
         let _ = run(log, project, &["update-ref", "-d", old]);
         let _ = run(log, project, &["update-ref", "-d", &format!("{old}-uncommitted")]);
         labels.0.remove(old);
@@ -653,18 +663,79 @@ pub fn resolve_interrupted(log: &Log, project: &Project, go_back: bool) -> Resul
 
 /// Whether the server has commits of this branch that are no longer here, all of them yours
 /// from before a change: then Push replaces them.
+#[cfg(test)]
 pub fn replaces_on_server(project: &Project) -> bool {
-    let Ok(branch) = current_branch(project) else { return false };
+    matches!(server_state(project), Some((gone, 0)) if gone > 0)
+}
+
+/// Commits on the server's copy of this branch that aren't here: all of them, and how many of
+/// those aren't yours from before a change (a teammate's, or pushed from another computer).
+pub fn server_state(project: &Project) -> Option<(usize, usize)> {
+    let branch = current_branch(project).ok()?;
     let remote = remote_ref(&branch);
     if !ref_exists(project, &remote) {
-        return false;
+        return None;
     }
     let gone = read(project, &["rev-list", "--count", &remote, "^HEAD", "--"]).ok().and_then(|o| o.stdout.trim().parse::<usize>().ok()).unwrap_or(0);
     if gone == 0 {
-        return false;
+        return Some((0, 0));
     }
     let server = read_ok(project, &["rev-parse", "--verify", &remote], "").unwrap_or_default();
-    git::foreign_server_commits(&Log::default(), project, &branch, server.trim()).is_ok_and(|n| n == 0)
+    Some((gone, git::foreign_server_commits(&Log::default(), project, &branch, server.trim()).unwrap_or(gone)))
+}
+
+/// Brings in commits that are on the server's copy of your branch but not here, from a teammate
+/// or another computer: your own commits are put on top of the server's, so nothing of anyone's
+/// is dropped or overwritten. A restore point is saved first. Returns its id.
+pub fn get_server_commits(log: &Log, project: &Project) -> Result<String, String> {
+    if let Some(i) = interrupted(project) {
+        return Err(format!("An earlier step didn't finish ({}). Go back or keep it first; see the bar at the top.", i.label.trim_start_matches("Before ")));
+    }
+    ensure_idle(project)?;
+    let branch = current_branch(project)?;
+    let base = project.default_branch();
+    if is_base(&branch, &base) {
+        return Err(format!("You're on {base}. Update brings in its new commits."));
+    }
+    let remote = remote_ref(&branch);
+    run_ok(log, project, &["fetch", "origin", &format!("+refs/heads/{branch}:{remote}")], "Couldn't get your branch from the server. Check your connection and try again.")?;
+    let server = read_ok(project, &["rev-parse", "--verify", &remote], "Couldn't read your branch on the server.")?.trim().to_string();
+    if read(project, &["merge-base", "--is-ancestor", &server, "HEAD"]).is_ok_and(|o| o.ok) {
+        return Err("Everything on the server is here already.".into());
+    }
+    ensure_editor_closed(project, "get the commits from the server")?;
+    crate::gitui::lfs_prefetch(log, project, &server, "the commits from the server")?;
+    let _running = start_running(project)?;
+    let label = "Before getting the commits from the server";
+    let point = save_point(log, project, &branch, label)?;
+    let note = Interrupted { label: label.into(), point: point.clone(), branch: branch.clone(), ..Default::default() };
+    let path = note_path(project)?;
+    std::fs::write(&path, serde_json::to_string(&note).unwrap_or_default()).map_err(|e| format!("Couldn't write in the .git folder, so nothing was changed: {e}"))?;
+    let result = (|| {
+        // Your commits are the ones not on the base branch (after an update, its new commits
+        // aren't yours to replay). Copies of commits the server has already turn empty, and Git
+        // leaves them out.
+        let mine = base_ref(project);
+        let upstream = if ref_exists(project, &mine) { mine } else { read_ok(project, &["merge-base", "HEAD", &server], "Couldn't compare your branch with the server.")?.trim().to_string() };
+        let out = run(log, project, &["-c", "rebase.updateRefs=false", "rebase", "--autostash", "--no-fork-point", "--onto", &server, &upstream])?;
+        if !out.ok {
+            if git_dir(project).is_ok_and(|d| d.join("rebase-merge").exists() || d.join("rebase-apply").exists()) {
+                let _ = run(log, project, &["rebase", "--abort"]);
+            }
+            return Err(format!("Your commits and the ones on the server change the same lines or files, so they can't be put together automatically. Nothing changed.\n\n{}", out.message()));
+        }
+        if read(project, &["ls-files", "-u"]).is_ok_and(|o| !o.stdout.trim().is_empty()) {
+            return Err("Got the commits, but your uncommitted changes didn't fit back on top. They're in the Stashes tab as \"autostash\"; the files shown as conflicts still need to be discarded or fixed.".into());
+        }
+        // Never lose a commit from the server: all of them must be in the branch now.
+        if !read(project, &["merge-base", "--is-ancestor", &server, "HEAD"]).is_ok_and(|o| o.ok) {
+            let _ = run(log, project, &["reset", "--keep", &point]);
+            return Err("Git didn't keep every commit from the server, so this was undone. Nothing changed.".into());
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&path);
+    result.map(|_| point)
 }
 
 #[cfg(test)]
@@ -871,6 +942,88 @@ mod tests {
         assert!(push(&log, &p).is_err());
         assert!(sh(&other, &["ls-remote", "origin", "feat/x"]).starts_with(&sh(&other, &["rev-parse", "HEAD"])));
     }
+    /// A clone of origin on feat/x, as a teammate.
+    fn mate(work: &std::path::Path) -> PathBuf {
+        let other = work.parent().unwrap().join("other");
+        if !other.exists() {
+            sh(work.parent().unwrap(), &["clone", "-q", "-b", "feat/x", work.parent().unwrap().join("origin.git").to_str().unwrap(), "other"]);
+            sh(&other, &["config", "user.name", "Mate"]);
+            sh(&other, &["config", "user.email", "mate@example.com"]);
+        }
+        other
+    }
+
+    #[test]
+    fn gets_a_teammates_commits_without_dropping_any() {
+        let (work, p, log) = three("rw-get");
+        push(&log, &p).unwrap();
+        let other = mate(&work);
+        write(&other, "Mate.txt", b"mine\n");
+        sh(&other, &["add", "-A"]);
+        sh(&other, &["commit", "-qm", "Teammate's work"]);
+        sh(&other, &["push", "-q", "origin", "feat/x"]);
+        let theirs = sh(&other, &["rev-parse", "HEAD"]);
+        commit_file(&log, &p, "D.txt", b"d\n");
+        write(&work, "Notes.txt", b"uncommitted\n");
+        sh(&work, &["fetch", "-q", "origin"]);
+        assert!(push(&log, &p).unwrap_err().contains("Get them"));
+        assert_eq!(server_state(&p), Some((1, 1)));
+
+        let point = get_server_commits(&log, &p).unwrap();
+        // The teammate's commit is in the branch, unchanged, with yours on top.
+        assert!(sh(&work, &["merge-base", "--is-ancestor", &theirs, "HEAD"]).is_empty());
+        assert_eq!(subjects(&p)[..2], ["Change D.txt", "Teammate's work"]);
+        assert_eq!(std::fs::read(work.join("Notes.txt")).unwrap(), b"uncommitted\n");
+        assert!(restore_points(&p).unwrap().iter().any(|r| r.id == point));
+        assert!(interrupted(&p).is_none());
+        push(&log, &p).unwrap();
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), sh(&work, &["rev-parse", "origin/feat/x"]));
+        assert!(get_server_commits(&log, &p).unwrap_err().contains("here already"));
+    }
+
+    #[test]
+    fn getting_commits_that_clash_changes_nothing() {
+        let (work, p, log) = three("rw-get-clash");
+        push(&log, &p).unwrap();
+        let other = mate(&work);
+        write(&other, "C.txt", b"theirs\n");
+        sh(&other, &["add", "-A"]);
+        sh(&other, &["commit", "-qm", "Teammate edits C"]);
+        sh(&other, &["push", "-q", "origin", "feat/x"]);
+        commit_file(&log, &p, "C.txt", b"mine\n");
+        let head = sh(&work, &["rev-parse", "HEAD"]);
+        assert!(get_server_commits(&log, &p).unwrap_err().contains("Nothing changed"));
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
+        assert!(git::repo_busy(&p).is_none() && interrupted(&p).is_none());
+    }
+
+    #[test]
+    fn restore_points_never_push_out_the_backup_of_pushed_commits() {
+        let (work, p, log) = three("rw-evict");
+        push(&log, &p).unwrap();
+        // An update from develop without pushing: the hub backs up the pushed commits first.
+        teammate_develop(&work);
+        sh(&work, &["update-ref", "refs/ue-dev-hub/backups/feat-x/20200101-000000", "HEAD"]);
+        sh(&work, &["rebase", "-q", "origin/develop"]);
+        for i in 0..KEEP + 2 {
+            reword(&log, &p, &own_hashes(&p)[0], &format!("C, take {i}"), "").unwrap();
+        }
+        assert!(ref_exists(&p, "refs/ue-dev-hub/backups/feat-x/20200101-000000"));
+        assert_eq!(server_state(&p).map(|s| s.1), Some(0));
+        push(&log, &p).unwrap();
+    }
+
+    fn teammate_develop(work: &std::path::Path) {
+        let seed = work.parent().unwrap().join("seed");
+        sh(&seed, &["checkout", "-q", "develop"]);
+        sh(&seed, &["pull", "-q", "origin", "develop"]);
+        write(&seed, "Dev.txt", b"dev\n");
+        sh(&seed, &["add", "-A"]);
+        sh(&seed, &["commit", "-qm", "Develop moves"]);
+        sh(&seed, &["push", "-q", "origin", "develop"]);
+        sh(work, &["fetch", "-q", "origin"]);
+    }
+
     #[test]
     fn commits_merged_as_copies_count_as_on_the_base_branch() {
         let (work, p, log) = three("rw-landed");

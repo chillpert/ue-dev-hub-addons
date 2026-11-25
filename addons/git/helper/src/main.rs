@@ -15,7 +15,7 @@ use ue_dev_hub_addon::Ctx;
 
 /// Calls that change the repository. The hub must run them as steps, so they never overlap
 /// a job, Update & Launch or each other.
-const STEPS: &[&str] = &["stage", "unstage", "discard", "commit", "push", "pull", "createBranch", "switchBranch", "stashPush", "stashPop", "stashDrop", "removeIndexLock", "prCheckout", "reorder", "squash", "reword", "dropCommits", "undoCommits", "restore", "resolveInterrupted", "pushUpTo", "checkoutCommit", "leaveDetached", "renameBranch", "deleteBranch", "restoreBranch"];
+const STEPS: &[&str] = &["stage", "unstage", "discard", "commit", "push", "pull", "createBranch", "switchBranch", "stashPush", "stashPop", "stashDrop", "removeIndexLock", "prCheckout", "reorder", "squash", "reword", "dropCommits", "undoCommits", "restore", "resolveInterrupted", "pushUpTo", "checkoutCommit", "leaveDetached", "renameBranch", "deleteBranch", "restoreBranch", "getServerCommits"];
 
 fn arg<T: DeserializeOwned>(params: &Value, key: &str) -> Result<T, String> {
     serde_json::from_value(params.get(key).cloned().unwrap_or(Value::Null)).map_err(|_| format!("The call is missing '{key}'."))
@@ -82,6 +82,7 @@ fn handle(ctx: &Ctx, method: &str, params: Value) -> Result<Value, String> {
         "dropCommits" => json(rewrite::drop_commits(&log, &p, &arg::<Vec<String>>(a, "hashes")?)),
         "undoCommits" => json(rewrite::undo(&log, &p, &arg::<String>(a, "hash")?)),
         "restore" => json(rewrite::restore(&log, &p, &arg::<String>(a, "id")?)),
+        "getServerCommits" => json(rewrite::get_server_commits(&log, &p)),
         "resolveInterrupted" => json(rewrite::resolve_interrupted(&log, &p, arg(a, "goBack")?)),
         "restorePoints" => json(rewrite::restore_points(&p)),
         "commitDetails" => json(gitui::commit_details(&p, &arg::<String>(a, "hash")?)),

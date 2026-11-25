@@ -1051,6 +1051,24 @@ function banners(o: GitOverview) {
         h("button", { class: "btn small primary", disabled: blocked() || !o.incoming, onclick: pullDialog }, icon("download", 14), "Update"),
       ),
     );
+  if (o.serverOnly > 0 && !o.interrupted)
+    out.push(
+      h(
+        "div",
+        { class: "banner warn" },
+        h(
+          "div",
+          { class: "col gap-xs grow min0" },
+          h("strong", {}, `The server has ${plural(o.serverOnly, "commit")} on ${o.branch} that ${o.serverOnly === 1 ? "isn't" : "aren't"} here`),
+          h(
+            "p",
+            {},
+            "Pushed by a teammate or from another computer. Push and Update wait until you have them. Getting them puts your own commits on top of the server's, so nobody's work is lost, and saves a restore point first.",
+          ),
+        ),
+        h("button", { class: "btn small primary", disabled: blocked() || o.editorRunning, title: o.editorRunning ? "Close Unreal Editor first" : "", onclick: getServerCommits }, icon("download", 14), "Get them"),
+      ),
+    );
   if (o.replacesOnServer && !o.interrupted)
     out.push(
       h(
@@ -3038,6 +3056,17 @@ export function enterGit() {
 }
 
 // ---------- Actions ----------
+
+async function getServerCommits() {
+  const done = await run("restore", async () => {
+    await api.gitGetServerCommits();
+    return true;
+  });
+  if (done) {
+    g.history = null;
+    toast("Got the commits from the server. Your own commits are on top of them.");
+  }
+}
 
 async function resolveInterrupted(goBack: boolean) {
   const done = await run("restore", async () => {
