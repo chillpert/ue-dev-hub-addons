@@ -265,7 +265,7 @@ impl Project {
 fn test_host(root: &Path, base: &str, name: &str, params: Value) -> Result<Value, String> {
     let git = |args: &[&str]| proc::run("git", args, Some(root));
     let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"])?.stdout;
-    let backups = format!("refs/ue-dev-hub/backups/{}/", branch.replace(['/', '\\'], "-"));
+    let backups = crate::rewrite::backup_dir(&branch);
     match name {
         host::EDITOR_RUNNING => Ok(json!(false)),
         host::REPO_BUSY => {

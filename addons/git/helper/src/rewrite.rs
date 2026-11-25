@@ -31,9 +31,31 @@ const KEEP: usize = 20;
 /// More commits than this can't be changed from here at once.
 const MAX_COMMITS: usize = 500;
 
-/// Where the hub and this addon keep a branch's backups.
-fn backup_dir(branch: &str) -> String {
+/// Where the hub and this addon keep a branch's backups. Slashes are escaped, so `feat/x` and
+/// `feat-x` never share a folder. The hub names them the same way.
+pub(crate) fn backup_dir(branch: &str) -> String {
+    format!("{BACKUPS}/{}/", branch.replace('%', "%25").replace('/', "%2F").replace('\\', "%5C"))
+}
+
+/// The folder older versions used, with slashes turned into dashes: `feat/x` and `feat-x`
+/// shared it.
+fn legacy_backup_dir(branch: &str) -> String {
     format!("{BACKUPS}/{}/", branch.replace(['/', '\\'], "-"))
+}
+
+/// The folders that hold `branch`'s backups: its own, and the older one while that can only be
+/// this branch's (no branch here has the older folder's name itself).
+fn point_dirs(project: &Project, branch: &str) -> Vec<String> {
+    let (dir, legacy) = (backup_dir(branch), legacy_backup_dir(branch));
+    let owner = &legacy[BACKUPS.len() + 1..legacy.len() - 1];
+    if legacy == dir || ref_exists(project, &format!("refs/heads/{owner}")) { vec![dir] } else { vec![dir, legacy] }
+}
+
+/// Moves `branch`'s backups from the older folder into its own, when they can only be its.
+fn migrate_points(log: &Log, project: &Project, branch: &str) {
+    if let [dir, legacy] = point_dirs(project, branch).as_slice() {
+        move_dir(log, project, legacy, dir);
+    }
 }
 
 fn hub_dir(project: &Project) -> Result<PathBuf, String> {
@@ -193,6 +215,7 @@ pub struct RestorePoint {
 
 /// Saves the branch and the uncommitted changes. Returns the restore point's id.
 fn save_point(log: &Log, project: &Project, branch: &str, label: &str) -> Result<String, String> {
+    migrate_points(log, project, branch);
     let dir = backup_dir(branch);
     let now = chrono::Local::now();
     let mut name = format!("{dir}{}", now.format("%Y%m%d-%H%M%S%3f"));
@@ -247,9 +270,17 @@ fn prune(log: &Log, project: &Project, branch: &str, dir: &str, labels: &mut Lab
 
 /// After a branch is renamed, its restore points go along with it.
 pub fn move_points(log: &Log, project: &Project, old: &str, new: &str) {
-    let (from, to) = (backup_dir(old), backup_dir(new));
+    migrate_points(log, project, old);
+    move_dir(log, project, &backup_dir(old), &backup_dir(new));
+}
+
+/// Moves every backup in the folder `from` to the folder `to`.
+fn move_dir(log: &Log, project: &Project, from: &str, to: &str) {
+    if from == to {
+        return;
+    }
     // Ref names can't hold spaces, so a space separates the two.
-    let refs = read(project, &["for-each-ref", "--format=%(objectname) %(refname)", &from]).map(|o| o.stdout).unwrap_or_default();
+    let refs = read(project, &["for-each-ref", "--format=%(objectname) %(refname)", from]).map(|o| o.stdout).unwrap_or_default();
     let mut labels = read_labels(project);
     for line in refs.lines() {
         let Some((sha, name)) = line.split_once(' ') else { continue };
@@ -270,7 +301,10 @@ pub fn restore_points(project: &Project) -> Result<Vec<RestorePoint>, String> {
     let branch = current_branch(project)?;
     let labels = read_labels(project);
     let base = project.default_branch();
-    Ok(point_refs(project, &backup_dir(&branch))
+    let mut refs: Vec<String> = point_dirs(project, &branch).iter().flat_map(|d| point_refs(project, d)).collect();
+    // Newest first across both folders: by the time in the name.
+    refs.sort_by(|a, b| b.rsplit('/').next().cmp(&a.rsplit('/').next()));
+    Ok(refs
         .into_iter()
         .map(|r| {
             let (label, time) = labels.0.get(&r).cloned().unwrap_or_else(|| (format!("Before updating from {base}"), stamp_time(&r)));
@@ -596,8 +630,8 @@ pub fn undo(log: &Log, project: &Project, hash: &str) -> Result<String, String> 
 /// undone as well.
 pub fn restore(log: &Log, project: &Project, id: &str) -> Result<(), String> {
     let branch = current_branch(project)?;
-    let dir = backup_dir(&branch);
-    if !id.starts_with(&dir) || id.ends_with("-uncommitted") || !ref_exists(project, id) {
+    let ours = point_dirs(project, &branch).iter().any(|d| id.strip_prefix(d.as_str()).is_some_and(|rest| !rest.contains('/')));
+    if !ours || id.ends_with("-uncommitted") || !ref_exists(project, id) {
         return Err("That restore point isn't there anymore, or belongs to another branch.".into());
     }
     if note(project).is_none() {
@@ -1003,14 +1037,53 @@ mod tests {
         push(&log, &p).unwrap();
         // An update from develop without pushing: the hub backs up the pushed commits first.
         teammate_develop(&work);
-        sh(&work, &["update-ref", "refs/ue-dev-hub/backups/feat-x/20200101-000000", "HEAD"]);
+        let old = format!("{}20200101-000000", backup_dir("feat/x"));
+        sh(&work, &["update-ref", &old, "HEAD"]);
         sh(&work, &["rebase", "-q", "origin/develop"]);
         for i in 0..KEEP + 2 {
             reword(&log, &p, &own_hashes(&p)[0], &format!("C, take {i}"), "").unwrap();
         }
-        assert!(ref_exists(&p, "refs/ue-dev-hub/backups/feat-x/20200101-000000"));
+        assert!(ref_exists(&p, &old));
         assert_eq!(server_state(&p).map(|s| s.1), Some(0));
         push(&log, &p).unwrap();
+    }
+
+    #[test]
+    fn branches_with_similar_names_keep_their_own_restore_points() {
+        let (work, p, log) = three("rw-names");
+        reword(&log, &p, &own_hashes(&p)[0], "C on feat/x", "").unwrap();
+        assert_eq!(restore_points(&p).unwrap().len(), 1);
+        // feat-x shares nothing with feat/x.
+        sh(&work, &["switch", "-q", "-c", "feat-x", "origin/develop"]);
+        commit_file(&log, &p, "Other.txt", b"o\n");
+        assert!(restore_points(&p).unwrap().is_empty());
+        let theirs = format!("{}x", backup_dir("feat/x"));
+        assert!(restore(&log, &p, &theirs).is_err());
+        // Renaming feat/x to a name that used to share its folder keeps its points.
+        sh(&work, &["switch", "-q", "feat/x"]);
+        sh(&work, &["branch", "-q", "-D", "feat-x"]);
+        crate::gitui::rename_branch(&log, &p, "feat-x").unwrap();
+        assert_eq!(restore_points(&p).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn finds_restore_points_in_the_older_folder() {
+        let (work, p, log) = three("rw-legacy");
+        let head = sh(&work, &["rev-parse", "HEAD"]);
+        let old = "refs/ue-dev-hub/backups/feat-x/20200101-000000000";
+        sh(&work, &["update-ref", old, "HEAD~1"]);
+        assert_eq!(restore_points(&p).unwrap()[0].id, old);
+        restore(&log, &p, old).unwrap();
+        // Saving a point moves the older folder's points into the branch's own.
+        assert!(!ref_exists(&p, old));
+        let points = restore_points(&p).unwrap();
+        assert!(points.iter().all(|r| r.id.starts_with(&backup_dir("feat/x"))), "{points:?}");
+        restore(&log, &p, &points[0].id).unwrap();
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
+        // While a branch called feat-x exists, the older folder is its own.
+        sh(&work, &["update-ref", old, "HEAD"]);
+        sh(&work, &["branch", "feat-x"]);
+        assert!(restore_points(&p).unwrap().iter().all(|r| r.id != old));
     }
 
     fn teammate_develop(work: &std::path::Path) {
