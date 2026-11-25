@@ -430,6 +430,11 @@ fn replay(log: &Log, project: &Project, own: &Own, todo: &str, same_files: bool)
         let detail = result.map(|o| o.message()).unwrap_or_else(|e| e);
         return Err(format!("Git couldn't do this without mixing up changes: some of these commits change the same lines. Nothing changed.\n\n{detail}"));
     }
+    // Git reports success even when your uncommitted changes didn't fit back on top: it leaves
+    // a conflict and keeps them in a stash called "autostash".
+    if read(project, &["ls-files", "-u"]).is_ok_and(|o| !o.stdout.trim().is_empty()) {
+        return Err("The commits were changed, but your uncommitted changes didn't fit back on top. They're in the Stashes tab as \"autostash\"; the files shown as conflicts still need to be discarded or fixed.".into());
+    }
     if same_files {
         let new_tree = read_ok(project, &["rev-parse", "HEAD^{tree}"], "Couldn't read your commits.")?;
         if new_tree != old_tree {
@@ -537,6 +542,20 @@ pub fn drop_commits(log: &Log, project: &Project, hashes: &[String]) -> Result<S
     let own = own(project)?;
     let picked = resolve(project, &own, hashes)?;
     let label = if picked.len() == 1 { "Before removing a commit".to_string() } else { format!("Before removing {} commits", picked.len()) };
+    // Uncommitted changes to a file these commits change can't be put back on top of the
+    // branch without them: Git would leave a conflict and keep your changes in a stash.
+    let touched: HashSet<String> = picked
+        .iter()
+        .filter_map(|c| read_ok(project, &["-c", "core.quotePath=false", "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", c], "").ok())
+        .flat_map(|out| out.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect::<Vec<_>>())
+        .collect();
+    let mut clash: Vec<String> =
+        crate::gitui::changes(project)?.into_iter().flat_map(|f| std::iter::once(f.path).chain(f.orig_path)).filter(|p| touched.contains(p)).collect();
+    clash.sort();
+    clash.dedup();
+    if !clash.is_empty() {
+        return Err(format!("You changed files these commits change, and haven't committed that yet. Commit, stash or discard it first, so it doesn't get mixed up:\n\n{}", clash.join("\n")));
+    }
     step(log, project, &label, true, |own| {
         let keep: Vec<&String> = own.commits.iter().rev().filter(|c| !picked.contains(c)).collect();
         if keep.is_empty() {
@@ -744,6 +763,25 @@ mod tests {
         restore(&log, &p, &point).unwrap();
         assert_eq!(subjects(&p)[..2], ["Change A.txt", "Change B.txt"]);
         assert!(changes(&p).unwrap().is_empty(), "{:?}", changes(&p).unwrap());
+    }
+
+    #[test]
+    fn removing_a_commit_refuses_when_you_changed_its_files_since() {
+        let (work, p, log) = three("rw-drop-dirty");
+        let own = own_hashes(&p);
+        let head = sh(&work, &["rev-parse", "HEAD"]);
+        // B.txt is changed by the middle commit, and edited since without committing.
+        write(&work, "B.txt", b"my edit\n");
+        let err = drop_commits(&log, &p, &[own[1].clone()]).unwrap_err();
+        assert!(err.contains("B.txt"), "{err}");
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read(work.join("B.txt")).unwrap(), b"my edit\n");
+        // Changes to other files don't stand in the way.
+        sh(&work, &["checkout", "--", "B.txt"]);
+        write(&work, "C.txt", b"other edit\n");
+        drop_commits(&log, &p, &[own[1].clone()]).unwrap();
+        assert_eq!(std::fs::read(work.join("C.txt")).unwrap(), b"other edit\n");
+        assert!(sh(&work, &["ls-files", "-u"]).is_empty());
     }
 
     #[test]
