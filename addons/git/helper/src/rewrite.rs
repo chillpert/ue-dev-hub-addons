@@ -713,8 +713,17 @@ pub fn restore(log: &Log, project: &Project, id: &str) -> Result<(), String> {
         // New files are added first, so putting the changes back is a normal merge: a file that
         // the restore point has with the same content (after an undo, say) fits without a fuss.
         run_ok(log, project, &["add", "-A"], "Couldn't set your changes aside, so nothing changed.")?;
+        // Only a stash made right here may be popped below: when there was nothing to set aside,
+        // `stash push` makes none, and popping would bring back an older, unrelated stash.
+        let top = || read(project, &["rev-parse", "-q", "--verify", "refs/stash"]).map(|o| o.stdout.trim().to_string()).unwrap_or_default();
+        let before = top();
         run_ok(log, project, &["stash", "push", "-m", "Set aside before going back to a restore point"], "Couldn't set your changes aside, so nothing changed.")?;
-        run_ok(log, project, &["reset", "--hard", "-q", &target], "Couldn't go back. Your changes are in the Stashes tab.")?;
+        let stashed = top() != before;
+        let failed = if stashed { "Couldn't go back. Your changes are in the Stashes tab." } else { "Couldn't go back. Nothing changed." };
+        run_ok(log, project, &["reset", "--hard", "-q", &target], failed)?;
+        if !stashed {
+            return Ok(());
+        }
         if !run(log, project, &["stash", "pop"])?.ok {
             let _ = run(log, project, &["reset", "--hard", "-q", "HEAD"]);
             return Err("Went back. Your uncommitted changes didn't fit on top of it, so they're in the Stashes tab: \"Set aside before going back to a restore point\".".into());
@@ -1010,6 +1019,32 @@ mod tests {
         sh(&work, &["switch", "-q", "feat/x"]);
         resolve_interrupted(&log, &p, true).unwrap();
         assert!(interrupted(&p).is_none());
+    }
+
+    /// A file another program holds open can't be replaced on Windows, so going back fails on
+    /// a clean tree. Your own older stash must stay where it is.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_restore_never_takes_an_older_stash() {
+        let (work, p, log) = three("rw-held");
+        let point = save_point(&log, &p, "feat/x", "Before x").unwrap();
+        undo(&log, &p, &own_hashes(&p)[0]).unwrap();
+        sh(&work, &["checkout", "--", "."]);
+        sh(&work, &["clean", "-fdq"]);
+        write(&work, "Mine.txt", b"my stash\n");
+        sh(&work, &["stash", "push", "-u", "-m", "my own stash"]);
+        // C.txt comes back with the restore point; something holds a file in its way.
+        write(&work, "C.txt", b"held\n");
+        sh(&work, &["add", "C.txt"]);
+        sh(&work, &["commit", "-qm", "C held"]);
+        // Shared for reading only, like an editor or a virus scanner might hold it.
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(work.join("C.txt")).unwrap();
+        let err = restore(&log, &p, &point).unwrap_err();
+        drop(held);
+        assert!(err.contains("Nothing changed"), "{err}");
+        assert!(sh(&work, &["stash", "list"]).contains("my own stash"));
+        assert!(!work.join("Mine.txt").exists());
     }
 
     #[test]
