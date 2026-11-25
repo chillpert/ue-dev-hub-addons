@@ -5,7 +5,8 @@ Tested: Git add-on 1.4.2 (`addons/git`, helper built from the working tree on 20
 
 ## Verdict
 
-**Not production ready when tested; all 20 bugs below are fixed since (see Fix status).** The everyday path works and is safe: commit, stash,
+**Not production ready when tested; all 20 bugs below are fixed since (see Fix status). The 1.5.0
+retest confirms 19 of the fixes, finds BUG-8's fix incomplete (BUG-22) and one new dead end (BUG-21).** The everyday path works and is safe: commit, stash,
 discard, branch, push, update, reword, squash, reorder, undo and restore points. Bad input is
 refused, LFS assets survive every operation byte for byte, and no case lost committed work. Of
 104 cases, 82 passed (2 of them with a note), 16 failed and 6 are notes.
@@ -42,6 +43,83 @@ Each fix has a helper test, and each was checked again against GitAddonTest with
 | 18 | `5a1d0bb` | `stash pop --index`, falling back to a plain pop. |
 | 19 | `7f262bc` | The lock file counts as in use only if it's held open (Windows) or a Git process works in this repository (elsewhere), plus the 30-second age check. |
 | 20 | `6a481b6` | When `branch_prefixes` is set (local file wins), new and renamed branches need one of them. |
+
+## Retest with 1.5.0 (2026-11-25)
+
+All test scripts (`t1`–`t7`, `r_bug*`) were run again against the 1.5.0 helper built from
+`feat/git-locks` at `dcd22b2`, on GitAddonTest with its leftover test branches removed first. Extra
+cases were added for steps the first run did by hand (D6 both names, B23, BUG-5/6 without
+`branch_prefixes`, BUG-19 against Git in another repository, P8/P9 with a fresh PR #3).
+
+**Result: 19 of the 20 fixes hold. The BUG-8 fix works only by luck of branch length (BUG-22),
+and one new dead end turned up (BUG-21).** Of the 104 cases, 103 pass or are notes; P8 fails.
+One new case, H25, fails.
+
+| Bug | Retest | Evidence |
+|---|---|---|
+| 1 | Fixed | Overview loads mid-rebase; another program's rebase shows `foreign: true`, "Go back" aborts it; a cut-off rewrite shows its bar and goes back to the server's commit. |
+| 2 | Fixed | Dropping a commit whose file has uncommitted edits is refused, listing the file; edit kept. |
+| 3 | Fixed | Push blocked with "Get them first"; `getServerCommits` brings the teammate's commit in, then push works, server = local. |
+| 4 | Fixed | Push after an update without push and 22 rewords works. |
+| 5 | Fixed | `feat/pts` → `feat-pts` (with `branch_prefixes = []` in a local file): 1 point before, 1 after. With the team prefixes the rename is refused anyway (BUG-20). |
+| 6 | Fixed | `feat-shared` lists none of `feat/shared`'s points. Older dash-folder points still count for `feat/rewrite-test` (19). |
+| 7 | Fixed | Renamed and edited file (`RM`): discard leaves a clean tree, new name gone. |
+| 8 | **Partly** | Works when the branch has 2 commits on top of the squashed ones; fails with 0 or 1 (BUG-22). |
+| 9 | Fixed | First commit on `develop` in an empty repo works; `createBranch` there explains why it can't. |
+| 10–12 | Fixed | "You already hold this lock."; text and missing files refused; unlock with a wrong path leaves `Plan1.txt` writable. |
+| 13 | Fixed | Go back on another branch names the branch and keeps the note; back on the right branch it restores. |
+| 14 | Fixed | `" Readme leading.txt"` commits. |
+| 15 | Fixed | Commit details work with a file named like the hash. |
+| 16 | Fixed | Failed restore says "Couldn't go back. Nothing changed."; the user's own stash stays. |
+| 17 | Fixed | Rename to `fix/crash-on-load` refused: "There's a branch called … on the server already." |
+| 18 | Fixed | Popped stash keeps `Docs/Plan1.txt` ticked. |
+| 19 | Fixed | Old lock removed while `git cat-file --batch` runs in another repository; refused while the lock is held open. |
+| 20 | Fixed | `push-test`, `hotfix/x`, `develop` refused with the team's prefixes; accepted without them. |
+
+Other changes since the first run: popping a stash on another branch whose files differ (S6) is now
+refused with "Switch to feat/changes-test and bring it back there" instead of landing on `develop`.
+C8, H12 and the notes below are unchanged.
+
+### New bugs
+
+**BUG-21. A kept "Go back" note hides another program's rebase, and the page has no way out.** (Medium)
+- Repro: cut off a rewrite on `feat/long-branch` (H22), abort it outside and switch to `feat/stale2`
+  (H23: the note is kept, as BUG-13's fix intends). Later another program leaves a rebase on
+  `feat/stale2` (`git rebase -i` stopped at `break`).
+- Then: `overview.interrupted` shows the old note (`branch: feat/long-branch`, `midRebase: true`)
+  instead of the foreign rebase. Keep: "Git is still in the middle of that step… Go back instead."
+  Go back: "That change was on feat/long-branch… Switch back first." Switching is refused while the
+  rebase runs. Before BUG-13's fix the note was dropped, so this didn't happen.
+- Also seen: while the note is kept, every history change on every branch is refused with "An
+  earlier step didn't finish", even on a detached HEAD (X1).
+- Fix idea: when a rebase is running whose `head-name` isn't the note's branch, report it as foreign
+  (Go back = abort) and keep the note for later.
+
+**BUG-22. Squash-merge detection misses branches whose commits edit the same lines.** (High: undoes BUG-8's fix in common cases)
+- Repro: PR #3 from `feat/push-test` (3 commits; the first two write `Docs/push-test.txt` and the third
+  rewrites it), merged with "squash". Branches at the PR's head plus 0, 1 or 2 new commits:
+
+  | Commits on top | `merged` | `landed` | Update |
+  |---|---|---|---|
+  | 0 | false | 0 | — |
+  | 1 | false | 0 | "Your commits conflict with the latest changes from the team" (rebases all 4) |
+  | 2 | false | 3 | Squashed commits dropped, only the 2 new ones rebased |
+
+- Cause: `squashed_into` (`helper/src/rewrite.rs`) binary-searches for the longest contained run,
+  assuming that if commit k merges into `develop` without change, so does every older one. Per commit
+  (oldest first) the check gives `[false, false, true, …]`: the older commits conflict with their own
+  later edit in the squash. The search lands on the true one only for some lengths.
+- Fix idea: look for the newest contained commit from the top (linear, or binary search over
+  "is everything up to k in develop" using the tree of k), not for a prefix of contained commits.
+
+### Fake hub changes for this run
+
+- Backup folders use the hub's `%2F` names and older dash folders (`backup_dirs`).
+- `checkUpdates` now fast-forwards local `develop` like the hub's `check`; the first version only
+  fetched, which hid the squash detection from `pull`.
+- Teammate edits get unique text, because `develop` already had the first run's text and the
+  teammate commits came out empty. t3b gets the new "Get them" step before B8–B10.
+- Not covered again: the Locks demo UI (L8), the installed hub, Linux.
 
 ## How it was tested
 
