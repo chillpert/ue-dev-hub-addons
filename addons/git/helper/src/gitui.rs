@@ -223,6 +223,10 @@ pub fn rename_branch(log: &Log, project: &Project, new_name: &str) -> Result<Ren
     if local_branches(project)?.iter().any(|b| b.eq_ignore_ascii_case(new_name) && *b != old) {
         return Err("A branch with this name already exists.".into());
     }
+    // Pushing under the name of someone else's branch would put your work on it.
+    if !new_name.eq_ignore_ascii_case(&old) && ref_exists(project, &remote_ref(new_name)) {
+        return Err(format!("There's a branch called {new_name} on the server already. Pick another name."));
+    }
     let old_on_server = ref_exists(project, &remote_ref(&old));
     run_ok(log, project, &["branch", "-m", &old, new_name], "Couldn't rename the branch.")?;
     // The old upstream would make Git push to the old name; the hub's Push sets the new one.
@@ -2771,6 +2775,11 @@ pub(crate) mod tests {
         assert!(rename_branch(&log, &p, "feat/x").unwrap_err().contains("already"));
         assert!(rename_branch(&log, &p, "bad name").is_err());
         assert!(rename_branch(&log, &p, "develop").is_err());
+        // A teammate's branch on the server keeps its name to itself.
+        let seed = work.parent().unwrap().join("seed");
+        sh(&seed, &["push", "-q", "origin", "HEAD:refs/heads/feat/theirs"]);
+        sh(&work, &["fetch", "-q", "origin"]);
+        assert!(rename_branch(&log, &p, "feat/theirs").unwrap_err().contains("on the server"));
         let r = rename_branch(&log, &p, "feat/better-name").unwrap();
         assert!(r.old_on_server);
         assert_eq!(current_branch(&p).unwrap(), "feat/better-name");
