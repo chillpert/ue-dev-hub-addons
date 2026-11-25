@@ -766,7 +766,9 @@ pub fn discard_with(log: &Log, project: &Project, path: &str, keep: impl Fn(&Pat
             run_ok(log, project, &args, &format!("Couldn't put {path} back."))?;
         }
         for p in &remove {
-            run_ok(log, project, &["rm", "--cached", "-q", "--ignore-unmatch", "--", p], &format!("Couldn't remove {p} from the commit."))?;
+            // -f: the index may hold a version that matches neither the file nor HEAD (a
+            // renamed file edited again). Your version was copied aside above.
+            run_ok(log, project, &["rm", "--cached", "-f", "-q", "--ignore-unmatch", "--", p], &format!("Couldn't remove {p} from the commit."))?;
             let full = project.root.join(p);
             if full.is_file() {
                 std::fs::remove_file(&full).map_err(|e| format!("Couldn't remove {p}: {e}"))?;
@@ -1944,6 +1946,14 @@ pub(crate) mod tests {
         assert!(work.join("Notes.txt").is_file());
         assert!(work.join("Content/Map.umap").is_file());
         assert!(!work.join("Content/Renamed.umap").exists());
+
+        // A renamed file that was edited again after ticking (RM) is discarded too.
+        sh(&work, &["mv", "Notes.txt", "Moved Notes.txt"]);
+        write(&work, "Moved Notes.txt", b"edited after the move\n");
+        assert_eq!(changes(&p).unwrap()[0].kind, "R");
+        discard_with(&log, &p, "Moved Notes.txt", keep_in(work.parent().unwrap().join("kept-rename-edit"))).unwrap();
+        assert!(changes(&p).unwrap().is_empty(), "{:?}", changes(&p).unwrap());
+        assert_eq!(std::fs::read(work.join("Notes.txt")).unwrap(), b"one\ntwo\n");
     }
 
     #[test]
