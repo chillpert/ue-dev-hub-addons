@@ -6,7 +6,7 @@ Tested: Git add-on 1.4.2 (`addons/git`, helper built from the working tree on 20
 ## Verdict
 
 **Not production ready when tested; all 20 bugs below are fixed since (see Fix status). The 1.5.0
-retest confirms 19 of the fixes, finds BUG-8's fix incomplete (BUG-22) and one new dead end (BUG-21).** The everyday path works and is safe: commit, stash,
+retest confirms 19 of the fixes and found two more bugs (BUG-21, BUG-22), both fixed since.** The everyday path works and is safe: commit, stash,
 discard, branch, push, update, reword, squash, reorder, undo and restore points. Bad input is
 refused, LFS assets survive every operation byte for byte, and no case lost committed work. Of
 104 cases, 82 passed (2 of them with a note), 16 failed and 6 are notes.
@@ -51,8 +51,9 @@ All test scripts (`t1`–`t7`, `r_bug*`) were run again against the 1.5.0 helper
 cases were added for steps the first run did by hand (D6 both names, B23, BUG-5/6 without
 `branch_prefixes`, BUG-19 against Git in another repository, P8/P9 with a fresh PR #3).
 
-**Result: 19 of the 20 fixes hold. The BUG-8 fix works only by luck of branch length (BUG-22),
-and one new dead end turned up (BUG-21).** Of the 104 cases, 103 pass or are notes; P8 fails.
+**Result: 19 of the 20 fixes hold. The BUG-8 fix worked only by luck of branch length (BUG-22),
+and one new dead end turned up (BUG-21). Both are fixed since, with helper tests, and checked
+again on GitAddonTest.** Of the 104 cases, 103 pass or are notes; P8 fails.
 One new case, H25, fails.
 
 | Bug | Retest | Evidence |
@@ -64,7 +65,7 @@ One new case, H25, fails.
 | 5 | Fixed | `feat/pts` → `feat-pts` (with `branch_prefixes = []` in a local file): 1 point before, 1 after. With the team prefixes the rename is refused anyway (BUG-20). |
 | 6 | Fixed | `feat-shared` lists none of `feat/shared`'s points. Older dash-folder points still count for `feat/rewrite-test` (19). |
 | 7 | Fixed | Renamed and edited file (`RM`): discard leaves a clean tree, new name gone. |
-| 8 | **Partly** | Works when the branch has 2 commits on top of the squashed ones; fails with 0 or 1 (BUG-22). |
+| 8 | **Partly**, now fixed | Worked only with 2 commits on top of the squashed ones (BUG-22). After `0028e74`: found with 0, 1 and 2, and Update drops them. |
 | 9 | Fixed | First commit on `develop` in an empty repo works; `createBranch` there explains why it can't. |
 | 10–12 | Fixed | "You already hold this lock."; text and missing files refused; unlock with a wrong path leaves `Plan1.txt` writable. |
 | 13 | Fixed | Go back on another branch names the branch and keeps the note; back on the right branch it restores. |
@@ -82,7 +83,7 @@ C8, H12 and the notes below are unchanged.
 
 ### New bugs
 
-**BUG-21. A kept "Go back" note hides another program's rebase, and the page has no way out.** (Medium)
+**BUG-21. A kept "Go back" note hides another program's rebase, and the page has no way out.** (Medium) *Fixed in `ccfd972`: a rebase of another branch than the note's shows as another program's; Go back aborts it and the note's bar comes back. Rewrites on other branches stay blocked while the note is kept, since there's one note file.*
 - Repro: cut off a rewrite on `feat/long-branch` (H22), abort it outside and switch to `feat/stale2`
   (H23: the note is kept, as BUG-13's fix intends). Later another program leaves a rebase on
   `feat/stale2` (`git rebase -i` stopped at `break`).
@@ -95,7 +96,7 @@ C8, H12 and the notes below are unchanged.
 - Fix idea: when a rebase is running whose `head-name` isn't the note's branch, report it as foreign
   (Go back = abort) and keep the note for later.
 
-**BUG-22. Squash-merge detection misses branches whose commits edit the same lines.** (High: undoes BUG-8's fix in common cases)
+**BUG-22. Squash-merge detection misses branches whose commits edit the same lines.** (High: undoes BUG-8's fix in common cases) *Fixed in `0028e74`: looks for the newest commit whose state is all on the base branch, in one pass over the branch's changes (merge-tree from the top when the branch has merges).*
 - Repro: PR #3 from `feat/push-test` (3 commits; the first two write `Docs/push-test.txt` and the third
   rewrites it), merged with "squash". Branches at the PR's head plus 0, 1 or 2 new commits:
 
@@ -135,7 +136,7 @@ C8, H12 and the notes below are unchanged.
 | Driver | **Helper over its JSON protocol** (most cases): a Python fake hub (`hubdrv.py`) starts `ue-dev-hub-git.exe`, sends `call` messages as steps where the hub would, and answers host calls the way `ue-dev-hub/src-tauri/src/git.rs` does: `repoBusy` checks the same files; `foreignServerCommits` uses the same `rev-list --glob=backups`; `applyUpdate` is a **simplified copy** of `apply_update` with the same blockers, stash, backup, rebase, abort and lease push. Results that depend on that copy are marked *(fake hub)*. Real GitHub was used for push, LFS locks and pull requests. |
 | Teammate | A second clone (`teammate`) pushed to `develop` and to feature branches to create conflicts and foreign server commits. |
 | UI | The Locks demo (`npx vite addons/git/demo`) in the browser pane for the commit guard on locked files. Other UI-only behaviour was checked by reading `ui/src/git.ts` and is marked *(code)*. The installed hub wasn't driven. |
-| Check | Plain `git status`/`log`/`ls-remote`/`lfs locks` after every case. Test scripts and raw notes: `side-session-notes/local_c6a9f691-…/git-addon-tests/` (`t1`–`t7`, `hubdrv.py`, `build_history.py`). |
+| Check | Plain `git status`/`log`/`ls-remote`/`lfs locks` after every case. Test scripts: `addons/git/live-tests/` (`hubdrv.py`, `build_history.py`, `t1`–`t9`, `r_bug*`, `run_all.sh`). |
 
 ## Test cases
 
