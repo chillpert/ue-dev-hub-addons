@@ -526,12 +526,16 @@ pub fn interrupted(project: &Project) -> Option<Interrupted> {
         return None;
     }
     let rebasing = rebasing_branch(project);
-    match note(project) {
-        Some(mut i) => {
+    let foreign = |branch| Interrupted { label: "Before a rebase that another Git program started".into(), point: String::new(), branch, mid_rebase: true, foreign: true };
+    match (note(project), rebasing) {
+        // A rebase of another branch isn't the step the note is about (the hub's steps always
+        // rebase the note's branch): it's another program's. The note waits until that's over.
+        (Some(i), Some(branch)) if branch != i.branch => Some(foreign(branch)),
+        (Some(mut i), rebasing) => {
             i.mid_rebase = rebasing.is_some();
             Some(i)
         }
-        None => rebasing.map(|branch| Interrupted { label: "Before a rebase that another Git program started".into(), point: String::new(), branch, mid_rebase: true, foreign: true }),
+        (None, rebasing) => rebasing.map(foreign),
     }
 }
 
@@ -1128,6 +1132,25 @@ mod tests {
         assert!(interrupted(&p).is_none());
         assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
         assert!(git::repo_busy(&p).is_none());
+    }
+
+    #[test]
+    fn another_programs_rebase_on_another_branch_isnt_hidden_by_a_kept_note() {
+        let (work, p, log) = three("rw-foreign-note");
+        // A step on feat/x was cut off and undone outside; the note stays for feat/x.
+        let note = Interrupted { label: "Before editing the message of C".into(), point: "refs/heads/feat/x".into(), branch: "feat/x".into(), ..Default::default() };
+        std::fs::write(note_path(&p).unwrap(), serde_json::to_string(&note).unwrap()).unwrap();
+        sh(&work, &["switch", "-q", "-c", "feat/y"]);
+        commit_file(&log, &p, "Y.txt", b"y\n");
+        let head = sh(&work, &["rev-parse", "HEAD"]);
+        sh(&work, &["-c", "sequence.editor=sed -i -e '1a break'", "rebase", "-i", "HEAD~2"]);
+        let i = interrupted(&p).unwrap();
+        assert!(i.foreign && i.mid_rebase && i.branch == "feat/y", "{i:?}");
+        resolve_interrupted(&log, &p, true).unwrap();
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
+        // Then the note is back, for its own branch.
+        let i = interrupted(&p).unwrap();
+        assert!(!i.foreign && !i.mid_rebase && i.branch == "feat/x", "{i:?}");
     }
 
     #[test]
