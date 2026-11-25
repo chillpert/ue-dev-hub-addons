@@ -738,6 +738,10 @@ pub fn resolve_interrupted(log: &Log, project: &Project, go_back: bool) -> Resul
         run_ok(log, project, &["rebase", "--abort"], "Couldn't stop the unfinished rebase.")?;
         return Ok(());
     }
+    let here = current_branch(project).ok().or_else(|| rebasing_branch(project)).unwrap_or_default();
+    if go_back && here != i.branch {
+        return Err(format!("That change was on {}, and you're on {here} now. Switch back to {} first, then go back.", i.branch, i.branch));
+    }
     if go_back {
         ensure_editor_closed(project, "go back")?;
         if mid_rebase {
@@ -992,6 +996,20 @@ mod tests {
         assert!(interrupted(&p).is_none());
         assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
         assert!(git::repo_busy(&p).is_none());
+    }
+
+    #[test]
+    fn goes_back_only_on_the_branch_the_step_was_on() {
+        let (work, p, log) = three("rw-crash-other");
+        let point = save_point(&log, &p, "feat/x", "Before squashing 2 commits").unwrap();
+        let note = Interrupted { label: "Before squashing 2 commits".into(), point, branch: "feat/x".into(), ..Default::default() };
+        std::fs::write(note_path(&p).unwrap(), serde_json::to_string(&note).unwrap()).unwrap();
+        sh(&work, &["switch", "-q", "-c", "feat/y"]);
+        assert!(resolve_interrupted(&log, &p, true).unwrap_err().contains("Switch back to feat/x"));
+        assert!(interrupted(&p).is_some());
+        sh(&work, &["switch", "-q", "feat/x"]);
+        resolve_interrupted(&log, &p, true).unwrap();
+        assert!(interrupted(&p).is_none());
     }
 
     #[test]

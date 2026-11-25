@@ -1017,7 +1017,7 @@ function banners(o: GitOverview) {
         h(
           "div",
           { class: "col gap-xs grow min0" },
-          h("strong", {}, o.interrupted.foreign ? "A rebase another Git program started didn't finish" : `A change to the history didn't finish: ${what}`),
+          h("strong", {}, o.interrupted.foreign ? "A rebase another Git program started didn't finish" : `A change to the history didn't finish: ${what}${o.interrupted.branch !== o.branch ? ` (on ${o.interrupted.branch})` : ""}`),
           h(
             "p",
             { class: "muted" },
