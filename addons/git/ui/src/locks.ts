@@ -166,7 +166,8 @@ export async function loadLockData() {
   rerender();
 }
 
-/// Files your branch's commits changed. A lock on one is in use until the branch is merged.
+/// Files your unmerged commits changed, on this branch or any other. A lock on one is in use until
+/// that branch is merged.
 async function loadCommitted(force = false) {
   const state = page.branchState();
   if (!force && k.committedFor === state) return;
@@ -182,7 +183,7 @@ async function loadCommitted(force = false) {
   rerender();
 }
 
-/// Files you're working on: uncommitted changes, plus what your branch's commits changed.
+/// Files you're working on: uncommitted changes, plus what your unmerged commits changed.
 function inUse(): Set<string> {
   const changed = page.changed();
   if (page.branchState() !== k.committedFor) loadCommitted();
@@ -696,7 +697,7 @@ function tags(it: Item) {
     !it.here && !orphan(it) && h("span", { class: "tag ghost", title: "This file isn't in your checkout." }, "not here"),
     page.changed().has(it.path)
       ? h("span", { class: "tag changed", title: "You have uncommitted changes to this file" }, "changed")
-      : k.committed?.has(it.path) && h("span", { class: "tag changed", title: `Your branch's commits change this file, and they aren't on ${baseName()} yet` }, "on your branch"),
+      : k.committed?.has(it.path) && h("span", { class: "tag changed", title: `Your commits on this or another branch change this file, and they aren't on ${baseName()} yet` }, "in your commits"),
   ];
 }
 
@@ -933,7 +934,7 @@ function filterSide() {
     old: [`Older than ${OLD_DAYS} days`, "Locks held for a long time, often forgotten"],
     orphan: [h("span", { class: "row gap-xs wrap" }, "Not on", branchPick), "Locks on files the branch doesn't have: deleted, renamed, or only on another branch"],
     unlocked: ["Unlocked only", "Files nobody holds"],
-    changed: ["Changed by me", `Files with uncommitted changes, or changed by your branch's commits that aren't on ${baseName()} yet`],
+    changed: ["Changed by me", `Files with uncommitted changes, or changed by commits on any of your branches that aren't on ${baseName()} yet`],
   };
   return h(
     "aside",
@@ -1266,7 +1267,7 @@ function overviewPanel() {
   const working = inUse();
   const locks = page.locks();
   const mine = locks.filter((l) => l.mine);
-  // Until the branch's commits are known, nothing counts as idle: a guess would be mostly wrong.
+  // Until your branches' commits are known, nothing counts as idle: a guess would be mostly wrong.
   const idle = k.committed ? mine.filter((l) => !working.has(l.path)) : [];
   const old = mine.filter(isOld);
   const changedFree = [...changed].filter((p) => lockable().has(p) && !locks.some((l) => l.path === p));
@@ -1299,7 +1300,7 @@ function overviewPanel() {
         h(
           "div",
           { class: "req-card hint" },
-          h("span", { class: "small" }, `${plural(idle.length, "of your locks is", "of your locks are")} on files you haven't changed, neither uncommitted nor in your branch's commits that aren't on ${baseName()} yet. If you're done with them, unlock them so others can work.`),
+          h("span", { class: "small" }, `${plural(idle.length, "of your locks is", "of your locks are")} on files you haven't changed, neither uncommitted nor in commits on any of your branches that aren't on ${baseName()} yet. If you're done with them, unlock them so others can work.`),
           h("div", { class: "row gap-s" }, h("button", { class: "btn small", onclick: () => selectPaths(idle.map((l) => l.path)) }, "Pick them")),
         ),
       old.length > 0 && h("button", { class: "link-btn small", onclick: () => ((k.view = "mine"), k.flags.add("old"), rerender()) }, `${plural(old.length, "of your locks is", "of your locks are")} older than ${OLD_DAYS} days`),
