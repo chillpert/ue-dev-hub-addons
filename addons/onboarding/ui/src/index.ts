@@ -1,6 +1,7 @@
 // The Onboarding addon: the project's first steps, from [addons.onboarding] in ue-dev-hub.toml,
 // shown in a dialog the first time someone opens the project. Steps move on by themselves once
-// they're done. Skipping counts as finished; closing the dialog asks again next time.
+// they're done. Skipping counts as finished. Only the dialog's own buttons close it; on older hubs
+// Escape or a click beside it also does, and then it asks again next time.
 import type { Activate } from "ue-dev-hub-addon-api";
 import { hiddenFor, readFlow, signedIn, type Flow, type Step } from "./steps";
 import "./style.css";
@@ -319,7 +320,7 @@ const activate: Activate = (hub) => {
 
       draw();
       return card;
-    }, "later");
+    }, "later", { dismissible: false });
 
     closed = true;
     stopStep();
