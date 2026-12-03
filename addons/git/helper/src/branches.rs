@@ -273,6 +273,13 @@ pub fn delete_branch(log: &Log, project: &Project, name: &str, here: bool, serve
     if here && current_branch(project).ok().as_deref() == Some(name) {
         return Err("You're on this branch. Switch to another one first.".into());
     }
+    // Checked before anything is deleted, so the server copy never goes while the local one stays.
+    if here && let Some(other) = crate::gitui::worktree_with(project, name) {
+        return Err(format!(
+            "{name} is checked out in another worktree ({}). Switch that worktree to another branch or remove it first. Nothing was deleted.",
+            other.display()
+        ));
+    }
     let local_ref = format!("refs/heads/{name}");
     let remote = remote_ref(name);
     if here && !ref_exists(project, &local_ref) {
@@ -394,6 +401,27 @@ mod tests {
         delete_branch(&log, &p, "feat/x", true, true, false, Some(&server)).unwrap();
         assert!(sh(&work, &["ls-remote", "origin", "refs/heads/feat/x"]).is_empty());
         assert!(!ref_exists(&p, "refs/heads/feat/x"));
+    }
+
+    #[test]
+    fn leaves_branches_checked_out_in_another_worktree_alone() {
+        let work = scenario("branches-wt");
+        let p = project(&work);
+        let log = Log::default();
+        commit_file(&log, &p, "A.txt", b"a
+");
+        push(&log, &p).unwrap();
+        sh(&work, &["switch", "-q", "develop"]);
+        let wt = work.parent().unwrap().join("wt");
+        sh(&work, &["worktree", "add", "-q", wt.to_str().unwrap(), "feat/x"]);
+
+        assert!(switch_branch(&log, &p, "feat/x").unwrap_err().contains("another worktree"));
+        let server = sh(&work, &["rev-parse", "origin/feat/x"]);
+        assert!(delete_branch(&log, &p, "feat/x", true, true, true, Some(&server)).unwrap_err().contains("another worktree"));
+        assert!(!sh(&work, &["ls-remote", "origin", "refs/heads/feat/x"]).is_empty(), "the server copy stays");
+        assert!(ref_exists(&p, "refs/heads/feat/x"));
+        // From the worktree itself it's the current branch; others are fine.
+        assert!(switch_branch(&log, &project(&wt), "develop").unwrap_err().contains("another worktree"));
     }
 
     #[test]

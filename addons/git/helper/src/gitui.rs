@@ -56,6 +56,26 @@ pub(crate) fn read_raw(project: &Project, args: &[&str], error: &str) -> Result<
     if out.ok { Ok(out.stdout) } else { Err(format!("{error}\n\n{}", out.message())) }
 }
 
+/// The other worktree of this repository that has `branch` checked out, if one does. Git keeps a
+/// branch in one worktree at a time, so it can't be switched to or deleted here meanwhile.
+pub(crate) fn worktree_with(project: &Project, branch: &str) -> Option<PathBuf> {
+    let out = read_ok(project, &["worktree", "list", "--porcelain"], "").ok()?;
+    let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let here = full(&project.root);
+    let mut path = None;
+    for line in out.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(PathBuf::from(p));
+        } else if line.strip_prefix("branch refs/heads/") == Some(branch)
+            && let Some(p) = path.take()
+            && full(&p) != here
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// Runs a long Git transfer, like a push with big art files, showing its progress in the log.
 /// It's only stopped when it shows no progress for `TRANSFER_IDLE`, never for taking long.
 fn run_streamed(log: &Log, project: &Project, args: &[&str], error: &str) -> Result<(), String> {
@@ -537,7 +557,10 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
         let on_base = is_base(&branch, &base_branch) && on_server;
         // A branch with no commits yet has no ref, and nothing to compare.
         let (ahead, incoming) = if refs.has(&format!("refs/heads/{branch}")) {
-            let target = git::update_target(on_base, &base_branch);
+            // Like the hub: with the base branch checked out in another worktree, its local copy
+            // can't be fast-forwarded, so the server's copy is what an update brings in.
+            let base_elsewhere = !on_base && worktree_with(project, &base_branch).is_some();
+            let target = git::update_target(on_base || base_elsewhere, &base_branch);
             let incoming = refs.has(&target).then(|| s.spawn(move || count_revs(project, &[target, "^HEAD".into()])));
             let ahead = if is_base(&branch, &base_branch) && !on_server {
                 count_revs(project, &["HEAD".into()])?
@@ -1059,8 +1082,9 @@ pub fn pull(log: &Log, project: &Project, push: bool) -> Result<git::UpdateResul
     let branch = current_branch(project)?;
     let base = project.default_branch();
     if !is_base(&branch, &base) {
-        git::check_updates(log, project)?;
-        let target = git::update_target(false, &base);
+        let info = git::check_updates(log, project)?;
+        // Hubs that know worktrees say when the server's base branch stands in for the local one.
+        let target = git::update_target(info["baseFromServer"].as_bool().unwrap_or(false), &base);
         if let Some(newest) = crate::rewrite::squashed_into(project, &target, "HEAD").first() {
             let point = crate::rewrite::drop_squashed(log, project, &target, newest)?;
             let mut r = git::apply_update(log, project, push)?;
@@ -1195,6 +1219,12 @@ pub fn switch_branch(log: &Log, project: &Project, name: &str) -> Result<Vec<Str
         return Err(format!("There's no branch called {name} on this computer."));
     }
     ensure_idle(project)?;
+    if let Some(other) = worktree_with(project, name) {
+        return Err(format!(
+            "{name} is checked out in another worktree ({}). A branch can only be in one worktree at a time: open that worktree instead, or switch it to another branch first.",
+            other.display()
+        ));
+    }
     if !changes(project)?.is_empty() {
         return Err("You have uncommitted changes. Commit or stash them first, so they don't end up on the other branch.".into());
     }
