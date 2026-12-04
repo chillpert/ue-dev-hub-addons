@@ -70,6 +70,8 @@ const g = {
   /// Output of this page's last step (push, commit, ...), from hubs that send it.
   log: [] as string[],
   logOpen: false,
+  /// The overview shown is the one saved last time, not read yet.
+  stale: false,
   /// Changes with every project, so answers for a previous project are dropped.
   token: 0,
   /// Changes with every overview request, so a slow, older answer never replaces a newer one.
@@ -114,6 +116,7 @@ export function resetGit() {
     summary: "",
     body: "",
     log: [],
+    stale: false,
   });
   g.token++;
   diffCache.clear();
@@ -128,6 +131,30 @@ export function resetGit() {
 
 // ---------- Loading ----------
 
+/// The last overview of each folder, kept on this computer, so the page shows at once after the
+/// hub starts and refreshes behind it.
+const savedKey = () => `overview:${hub().app.project()?.root ?? ""}`;
+
+/// Fills the page from what was saved, until the real answer arrives.
+function fromSaved() {
+  if (g.overview) return;
+  const o = hub().storage.get<GitOverview>(savedKey());
+  if (o && o.root === hub().app.project()?.root) {
+    g.overview = o;
+    g.stale = true;
+  }
+}
+
+/// Loads the page's data before anyone opens it: when the addon starts and after a folder or
+/// branch change.
+export function prefetchGit() {
+  if (!hub().app.project()) return;
+  fromSaved();
+  loadGit();
+  loadStashes();
+  loadHistory();
+}
+
 export async function loadGit() {
   const token = g.token;
   const seq = ++g.seq;
@@ -139,7 +166,10 @@ export async function loadGit() {
     // page asks again once the last tick is saved.
     if (ticks !== g.ticks || stagePending > 0) return;
     g.overview = o;
+    g.stale = false;
     g.error = null;
+    // A big list of changed files isn't worth keeping; the page shows the fresh one soon enough.
+    hub().storage.set(savedKey(), o.files.length > 400 ? { ...o, files: [] } : o);
     if (!g.sel || !o.files.some((f) => f.path === g.sel)) g.sel = o.files[0]?.path ?? null;
   } catch (e) {
     if (token !== g.token || seq !== g.seq) return;
@@ -258,6 +288,7 @@ let historyShownKey = "";
 /// Loads the history from the start, or with `more` the next page. A reload keeps as many
 /// commits as were shown, so the list doesn't jump while scrolled down.
 async function loadHistory(more = false) {
+  if (!more) loadRestorePoints();
   const token = g.token;
   if (more && (g.historyLoading || !g.history?.more)) return;
   const ask = more ? historyAsk : ++historyAsk;
@@ -595,7 +626,12 @@ const staged = () => g.overview?.files.filter((f) => f.staged && f.kind !== "C")
 const unreadable = (path: string) => path.includes(String.fromCharCode(0xfffd));
 /// Files that can't be ticked or discarded from here.
 const untickable = (f: FileChange) => f.kind === "C" || unreadable(f.path);
-const blocked = () => !!g.overview?.repoBusy || !!g.working || busy();
+/// While the page shows what was saved last time, nothing acts on it.
+const blocked = () => !!g.overview?.repoBusy || !!g.working || busy() || g.stale;
+/// Unreal Editor holds the project's files open: what changes files on disk waits. Staging,
+/// committing, pushing and looking around still work.
+const editorOpen = () => !!g.overview?.editorRunning;
+const EDITOR_LOCK = "Close Unreal Editor first";
 /// Conflicted files can't be ticked or committed from here.
 const conflicts = () => g.overview?.files.filter((f) => f.kind === "C") ?? [];
 
@@ -833,7 +869,7 @@ function assetView(path: string, kind: string, history: Commit[] | null, commit?
                       oncontextmenu: (e: MouseEvent) =>
                         menu(e, [
                           { label: "Show this commit", onClick: () => openFileHistory(path, c.hash) },
-                          { label: "Check out this commit...", disabled: blocked(), onClick: () => checkoutCommit(c.hash, c.subject) },
+                          { label: editorOpen() ? `Check out this commit (close Unreal Editor first)` : "Check out this commit...", disabled: blocked() || editorOpen(), onClick: () => checkoutCommit(c.hash, c.subject) },
                           ...githubEntry(c.hash),
                           "separator",
                           { label: "Copy hash", onClick: () => copy(c.hash, "hash") },
@@ -865,6 +901,8 @@ function head(o: GitOverview) {
       h("h1", {}, "Git"),
       // Switching and making branches is in the hub's branch list, under the project name.
       h("span", { class: "branch-name", title: o.detached ? "An older version is checked out" : "The branch this folder is on" }, icon("branch", 16), h("span", { class: "mono" }, o.detached ? `${o.detached.hash} (older version)` : o.branch)),
+      o.editorRunning &&
+        h("span", { class: "editor-lock", title: "Unreal Editor has the project's files open. Staging, committing, pushing and looking around work; whatever changes files on disk is locked until you close it." }, icon("lock", 14), "Unreal Editor is open"),
       h("span", { class: "muted small" }, o.incoming ? `${plural(o.incoming, "new change")} on ${o.baseBranch}` : `Up to date with ${o.baseBranch}`),
     ),
     h(
@@ -1046,8 +1084,6 @@ function banners(o: GitOverview) {
         h("span", { class: "small muted nowrap" }, "New branch: under the project name"),
       ),
     );
-  if (o.editorRunning && !o.repoBusy)
-    out.push(h("div", { class: "banner" }, icon("alert", 18), h("p", { class: "muted grow min0" }, "Unreal Editor is open. You can commit and push, but updating, switching branches and stashing wait until it's closed.")));
   const theirs = lockedByOthers(o.files);
   if (theirs.length && !o.repoBusy) {
     const owners = [...new Set(theirs.map((f) => nameOf(lockOf(f.path)!.owner)))];
@@ -1191,7 +1227,7 @@ function fileParts(f: FileChange) {
         "separator",
         ...fileEntries(f.path, { history: f.kind !== "U" }),
         "separator",
-        { label: isNew ? "Delete..." : "Discard changes...", danger: true, disabled: blocked() || untickable(f) || f.submodule, onClick: () => discard(f) },
+        { label: isNew ? "Delete..." : "Discard changes...", danger: true, disabled: blocked() || editorOpen() || untickable(f) || f.submodule, onClick: () => discard(f) },
       ]),
   };
   const checkbox = tick(box, unreadable(f.path) ? "This file's name can't be read here. Use another Git program for it." : undefined, () => tickRange(f, !(f.staged && !mixed)));
@@ -1202,9 +1238,9 @@ function fileParts(f: FileChange) {
       "button",
       {
         class: "icon-btn",
-        title: discardTitle(f),
+        title: editorOpen() ? EDITOR_LOCK : discardTitle(f),
         "aria-label": `Discard changes to ${fileName(f.path)}`,
-        disabled: blocked() || untickable(f) || f.submodule,
+        disabled: blocked() || editorOpen() || untickable(f) || f.submodule,
         onclick: (e: Event) => {
           e.stopPropagation();
           discard(f);
@@ -1362,7 +1398,7 @@ function folderMenu(path: string): MenuEntry[] {
     { label: SHOW_IN_FOLDER, onClick: () => revealFile(path) },
     { label: "Copy path", onClick: () => copy(path, "path") },
     "separator",
-    { label: `Discard all ${discardable.length}...`, danger: true, disabled: blocked() || !discardable.length, onClick: () => discardMany(discardable, path) },
+    { label: `Discard all ${discardable.length}...`, danger: true, disabled: blocked() || editorOpen() || !discardable.length, onClick: () => discardMany(discardable, path) },
   ];
 }
 
@@ -1401,7 +1437,7 @@ function folderPanel(path: string) {
         { class: "actions" },
         h("button", { class: "btn small primary", disabled: blocked() || st.all || !st.can.length, onclick: () => setStaged(st.can.map((f) => f.path), true) }, "Include all"),
         h("button", { class: "btn small", disabled: blocked() || st.on === 0, onclick: () => setStaged(st.can.map((f) => f.path), false) }, "Leave all out"),
-        h("button", { class: "btn small danger", disabled: blocked() || !discardable.length, onclick: () => discardMany(discardable, path) }, `Discard all ${discardable.length}...`),
+        h("button", { class: "btn small danger", disabled: blocked() || editorOpen() || !discardable.length, title: editorOpen() ? EDITOR_LOCK : "", onclick: () => discardMany(discardable, path) }, editorOpen() && icon("lock", 13), `Discard all ${discardable.length}...`),
       ),
       h(
         "div",
@@ -1549,7 +1585,7 @@ function picksMenu(): MenuEntry[] {
     { label: `Stash ${files.length}...`, disabled: blocked() || !!g.overview?.editorRunning, onClick: () => stashDialog(false, files.map((f) => f.path)) },
     { label: `Copy ${files.length} paths`, onClick: () => copy(files.map((f) => f.path).join("\n"), "paths") },
     "separator",
-    { label: `Discard ${discardable.length}...`, danger: true, disabled: blocked() || !discardable.length, onClick: () => discardMany(discardable) },
+    { label: `Discard ${discardable.length}...`, danger: true, disabled: blocked() || editorOpen() || !discardable.length, onClick: () => discardMany(discardable) },
   ];
 }
 
@@ -1576,7 +1612,7 @@ function picksPanel(files: FileChange[]) {
         h("button", { class: "btn small primary", disabled: blocked() || !tickable.length || ticked === tickable.length, onclick: () => setStaged(tickable.map((f) => f.path), true) }, "Include all"),
         h("button", { class: "btn small", disabled: blocked() || ticked === 0, onclick: () => setStaged(tickable.map((f) => f.path), false) }, "Leave all out"),
         h("button", { class: "btn small", disabled: blocked() || !!g.overview?.editorRunning, title: g.overview?.editorRunning ? "Close Unreal Editor first" : "Put these changes aside for later", onclick: () => stashDialog(false, files.map((f) => f.path)) }, icon("box", 14), "Stash..."),
-        h("button", { class: "btn small danger", disabled: blocked() || !discardable.length, onclick: () => discardMany(discardable) }, icon("trash", 14), `Discard ${discardable.length}...`),
+        h("button", { class: "btn small danger", disabled: blocked() || editorOpen() || !discardable.length, title: editorOpen() ? EDITOR_LOCK : "", onclick: () => discardMany(discardable) }, icon(editorOpen() ? "lock" : "trash", 14), `Discard ${discardable.length}...`),
       ),
       h(
         "div",
@@ -1662,7 +1698,7 @@ function changesTab(o: GitOverview) {
         h("span", { class: "mono ellipsis grow", title: sel.origPath ? `${sel.origPath} → ${sel.path}` : sel.path }, sel.origPath ? `${sel.origPath} → ${sel.path}` : sel.path),
         lockBadge(sel.path),
         sel.kind !== "U" && h("button", { class: "btn small", title: "Every commit that changed this file", onclick: () => openFileHistory(sel.path) }, icon("git-history", 14), "History"),
-        h("button", { class: "btn small", disabled: blocked() || untickable(sel) || sel.submodule, title: discardTitle(sel), onclick: () => discard(sel) }, icon("trash", 14), "Discard"),
+        h("button", { class: "btn small", disabled: blocked() || editorOpen() || untickable(sel) || sel.submodule, title: editorOpen() ? EDITOR_LOCK : discardTitle(sel), onclick: () => discard(sel) }, icon(editorOpen() ? "lock" : "trash", 14), "Discard"),
       ),
     body,
   );
@@ -1802,7 +1838,7 @@ function commitRow(c: LogEntry, flags: { unpushed: boolean; own: boolean; locked
 function commitMenu(c: LogEntry): MenuEntry[] {
   const o = g.overview!;
   const copies: MenuEntry[] = [
-    { label: "Check out this commit...", disabled: blocked() || g.overview?.detached?.full === c.full, onClick: () => checkoutCommit(c.full, c.subject) },
+    { label: editorOpen() ? `Check out this commit (close Unreal Editor first)` : "Check out this commit...", disabled: blocked() || editorOpen() || g.overview?.detached?.full === c.full, onClick: () => checkoutCommit(c.full, c.subject) },
     ...githubEntry(c.full),
     "separator",
     { label: "Copy hash", onClick: () => copy(c.full, "hash") },
@@ -1944,7 +1980,7 @@ function historyTab(o: GitOverview) {
       g.fileFilter && h("button", { class: "icon-btn", title: `Back to the history of ${o.branch}`, "aria-label": "Back to the whole history", onclick: closeFileHistory }, icon("git-back", 16)),
       h("span", { class: "strong grow ellipsis", title: g.fileFilter ?? undefined }, title),
       hist && h("span", { class: "muted small nowrap" }, count),
-      !o.onBase && h("button", { class: "btn small", title: "Go back to how your branch was before a change", onclick: restoreDialog }, icon("git-history", 14), "Restore points"),
+      !o.onBase && h("button", { class: "btn small", disabled: o.editorRunning || blocked(), title: o.editorRunning ? EDITOR_LOCK : "Go back to how your branch was before a change", onclick: restoreDialog }, icon(o.editorRunning ? "lock" : "git-history", 14), "Restore points"),
     ),
     h(
       "div",
@@ -2127,46 +2163,57 @@ async function restoreTo(point: string) {
   }
 }
 
-async function restoreDialog() {
-  let points: RestorePoint[];
-  try {
-    points = await api.gitRestorePoints();
-  } catch (e) {
-    toast(errorText(e), "error");
-    return;
-  }
-  const o = g.overview!;
-  const chosen = await modal<string | null>(
-    (close) =>
-      h(
-        "div",
-        { class: "card wide" },
-        h("h2", {}, "Restore points"),
-        h(
-          "p",
-          { class: "muted small" },
-          "Before every change to your branch's history, and before every update, the hub saves how the branch looked. Going back keeps your uncommitted changes, and saves what you have now first, so going back can be undone too. Only on this computer; never pushed.",
-        ),
-        points.length
-          ? h(
-              "div",
-              { class: "col gap-s restore-list" },
-              ...points.map((p) =>
-                h(
-                  "div",
-                  { class: "restore-row" },
-                  icon("git-history", 16),
-                  h("div", { class: "col grow min0" }, h("span", { class: "ellipsis" }, p.label), h("span", { class: "muted small", title: p.time ? dateText(p.time) : "" }, p.time ? ago(p.time) : "")),
-                  h("button", { class: "btn small", disabled: !!o.editorRunning || blocked(), title: o.editorRunning ? "Close Unreal Editor first" : "", onclick: () => close(p.id) }, "Go back to this"),
-                ),
-              ),
-            )
-          : h("p", { class: "muted" }, "No restore points yet. One is saved before every change to the history."),
-        o.editorRunning && h("p", { class: "small error-text" }, "Unreal Editor is open. Close it to go back, since files on disk change."),
-        h("div", { class: "actions end" }, h("button", { class: "btn", onclick: () => close(null) }, "Close")),
-      ),
-    null,
+/// Restore points, read in the background whenever the history loads, so the dialog opens at once.
+let pointsCache: RestorePoint[] | null = null;
+function loadRestorePoints() {
+  api.gitRestorePoints().then(
+    (p) => (pointsCache = p),
+    () => {},
   );
+}
+
+async function restoreDialog() {
+  const o = g.overview!;
+  const list = h("div", { class: "col gap-s restore-list" });
+  const fill = (points: RestorePoint[]) =>
+    list.replaceChildren(
+      ...(points.length
+        ? points.map((p) =>
+            h(
+              "div",
+              { class: "restore-row" },
+              icon("git-history", 16),
+              h("div", { class: "col grow min0" }, h("span", { class: "ellipsis" }, p.label), h("span", { class: "muted small", title: p.time ? dateText(p.time) : "" }, p.time ? ago(p.time) : "")),
+              h("button", { class: "btn small", disabled: !!o.editorRunning || blocked(), title: o.editorRunning ? EDITOR_LOCK : "", onclick: () => close(p.id) }, "Go back to this"),
+            ),
+          )
+        : [h("p", { class: "muted" }, "No restore points yet.")]),
+    );
+  let close: (v: string | null) => void = () => {};
+  if (pointsCache) fill(pointsCache);
+  else list.replaceChildren(h("div", { class: "empty" }, h("span", { class: "spinner" })));
+  api.gitRestorePoints().then(
+    (p) => {
+      pointsCache = p;
+      fill(p);
+    },
+    (e) => list.replaceChildren(h("p", { class: "muted" }, errorText(e))),
+  );
+  const chosen = await modal<string | null>((c) => {
+    close = c;
+    return h(
+      "div",
+      { class: "card wide" },
+      h(
+        "h2",
+        { class: "row gap-xs", title: "Saved before every change to your branch's history and before every update. Going back keeps your uncommitted changes and saves what you have now first, so it can be undone. Only on this computer." },
+        "Restore points",
+      ),
+      h("p", { class: "muted small" }, "Your branch as it was before each change. Going back can be undone."),
+      list,
+      h("div", { class: "actions end" }, h("button", { class: "btn", onclick: () => c(null) }, "Close")),
+    );
+  }, null);
   if (chosen) await restoreTo(chosen);
 }
 
@@ -2308,7 +2355,7 @@ function undoBar() {
     { class: "banner ok undo-bar" },
     icon("check", 16),
     h("span", { class: "grow" }, u.text),
-    h("button", { class: "btn small", disabled: blocked(), onclick: () => restoreTo(u.point) }, "Undo"),
+    h("button", { class: "btn small", disabled: blocked() || editorOpen(), title: editorOpen() ? EDITOR_LOCK : "", onclick: () => restoreTo(u.point) }, "Undo"),
     h(
       "button",
       {
@@ -2380,7 +2427,8 @@ function commitCards(o: GitOverview, sel: LogEntry) {
     h("div", { class: "c-section-head" }, h("h4", {}, d.files.length === 1 ? "1 file changed" : `${d.files.length} files changed`)),
     h(
       "div",
-      { class: "c-body" },
+      // A long list scrolls by itself, so the picked file's diff stays close below it.
+      { class: "c-body c-files", "data-keep-scroll": "git-commit-files" },
       ...d.files.map((f: ChangedPath) =>
         h(
           "div",
@@ -2393,6 +2441,7 @@ function commitCards(o: GitOverview, sel: LogEntry) {
               g.commitDiff = commitDiffCache.get(commitDiffKey(sel.full, f.path)) ?? null;
               rerender();
               loadCommitDiff();
+              revealFileCard();
             },
             oncontextmenu: (e: MouseEvent) => menu(e, fileEntries(f.path)),
           },
@@ -2405,6 +2454,18 @@ function commitCards(o: GitOverview, sel: LogEntry) {
     ),
   );
   return h("div", { class: "c-column", "data-keep-scroll": "git-commit" }, commitBox, filesBox, file && fileCard(file, sel));
+}
+
+/// Brings the picked file's card into view after a click, when it's below the visible part.
+function revealFileCard() {
+  requestAnimationFrame(() => {
+    const card = document.querySelector<HTMLElement>(".c-column .c-file-card");
+    const column = card?.closest<HTMLElement>(".c-column");
+    if (!card || !column) return;
+    const c = column.getBoundingClientRect();
+    const r = card.getBoundingClientRect();
+    if (r.top > c.bottom - 120) column.scrollBy({ top: r.top - c.top - 80, behavior: "smooth" });
+  });
 }
 
 /// The picked file of a commit: its diff, or for an asset what it is and its recent changes.
@@ -2426,15 +2487,15 @@ function fileCard(file: ChangedPath, sel: LogEntry) {
     binary && lockChip(file.path, file.kind),
     h("button", { class: "btn small quiet", onclick: () => revealFile(file.path) }, icon("folder", 14), SHOW_IN_FOLDER),
   );
-  if (!diff) return h("div", { class: "c-card" }, head, h("div", { class: "empty" }, lateSpinner()));
-  if (!binary) return h("div", { class: "c-card" }, head, h("div", { class: "c-diff" }, diffView(diff, "git-hdiff")));
+  if (!diff) return h("div", { class: "c-card c-file-card" }, head, h("div", { class: "empty" }, lateSpinner()));
+  if (!binary) return h("div", { class: "c-card c-file-card" }, head, h("div", { class: "c-diff" }, diffView(diff, "git-hdiff")));
   const loaded = assetHistory(file.path);
   const all = allChangesFor === file.path;
   const list = Array.isArray(loaded) ? loaded : [];
   const shown = all ? list : list.slice(0, 5);
   return h(
     "div",
-    { class: "c-card" },
+    { class: "c-card c-file-card" },
     head,
     h(
       "div",
@@ -2459,7 +2520,7 @@ function fileCard(file: ChangedPath, sel: LogEntry) {
                       oncontextmenu: (e: MouseEvent) =>
                         menu(e, [
                           { label: "Show this commit", onClick: () => openFileHistory(file.path, c.full) },
-                          { label: "Check out this commit...", disabled: blocked(), onClick: () => checkoutCommit(c.full, c.subject) },
+                          { label: editorOpen() ? `Check out this commit (close Unreal Editor first)` : "Check out this commit...", disabled: blocked() || editorOpen(), onClick: () => checkoutCommit(c.full, c.subject) },
                           ...githubEntry(c.full),
                           "separator",
                           { label: "Copy hash", onClick: () => copy(c.full, "hash") },
@@ -2698,11 +2759,14 @@ export function gitScreen() {
 /// The hub went to another folder, or this folder's branch changed: load everything again, on
 /// the same tab.
 export function projectChangedGit(reason?: string) {
+  // Another project: its pages were reset already; get its data ready before it's opened.
+  if (reason === "project") return prefetchGit();
   if (reason !== "folder" && reason !== "branch") return;
   const tab = g.tab;
   resetGit();
   g.tab = tab;
   if (hub().app.activePage() === "git") enterGit();
+  else prefetchGit();
 }
 
 /// Entries for the hub's branch list: a branch's open pull request.
@@ -2713,6 +2777,7 @@ export function gitBranchMenu(row: { branch: string | null }) {
 }
 
 export function enterGit() {
+  fromSaved();
   loadGit();
   loadLocks();
   loadLockData();

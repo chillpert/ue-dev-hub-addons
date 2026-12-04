@@ -95,13 +95,29 @@ pub fn landed(project: &Project) -> HashSet<String> {
         return HashSet::new();
     }
     let base = base_ref(project);
-    if !ref_exists(project, &base) {
-        return HashSet::new();
+    // Both commits in one call; it fails when the base branch isn't there.
+    let Ok(commits) = read_ok(project, &["rev-parse", "HEAD", &base], "") else { return HashSet::new() };
+    // The page's overview and its history both ask, and the answer only changes when one of
+    // the two commits moves, so the last answer is kept.
+    let key = format!("{}
+{}", project.root.display(), commits.trim());
+    if let Some((k, v)) = LANDED.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *k == key
+    {
+        return v.clone();
     }
-    let mut landed: HashSet<String> = read_ok(project, &["cherry", &base, "HEAD"], "")
+    let found = find_landed(project, &base);
+    *LANDED.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, found.clone()));
+    found
+}
+
+static LANDED: Mutex<Option<(String, HashSet<String>)>> = Mutex::new(None);
+
+fn find_landed(project: &Project, base: &str) -> HashSet<String> {
+    let mut landed: HashSet<String> = read_ok(project, &["cherry", base, "HEAD"], "")
         .map(|o| o.lines().filter_map(|l| l.strip_prefix("- ")).map(|h| h.trim().to_string()).collect())
         .unwrap_or_default();
-    landed.extend(squashed_into(project, &base, "HEAD"));
+    landed.extend(squashed_into(project, base, "HEAD"));
     landed
 }
 

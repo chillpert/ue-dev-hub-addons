@@ -56,7 +56,7 @@ function overview() {
     incoming: 0,
     files: changed,
     repoBusy: null,
-    editorRunning: false,
+    editorRunning: location.search.includes("editor"),
     strategy: "rebase",
     pushPolicy: "ask",
     interrupted: null,

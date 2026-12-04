@@ -466,12 +466,19 @@ impl Refs {
 pub fn overview(project: &Project) -> Result<Overview, String> {
     // An unfinished rebase leaves HEAD detached, so it's asked first: its message is the one
     // that helps, not "detached HEAD".
-    let repo_busy = git::repo_busy(project);
-    let editor_running = editor_running_cached(project);
     let base_branch = project.default_branch();
+    // Everything that doesn't need another answer first runs side by side: each Git call costs
+    // tens of milliseconds just to start on Windows.
     std::thread::scope(|s| {
         let files = s.spawn(|| changes(project));
-        let branch = match current_branch(project) {
+        let busy = s.spawn(|| git::repo_busy(project));
+        let editor = s.spawn(|| editor_running_cached(project));
+        let interrupted = s.spawn(|| crate::rewrite::interrupted(project));
+        let landed = s.spawn(|| crate::rewrite::landed(project).len());
+        let branch_now = current_branch(project);
+        let repo_busy = busy.join().unwrap_or(None);
+        let editor_running = editor.join().unwrap_or(false);
+        let branch = match branch_now {
             Ok(b) => b,
             Err(e) => {
                 // A rebase that never finished (this page's, cut off, or another program's)
@@ -511,6 +518,7 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
         };
         let refs = Refs::read(project)?;
         let on_server = refs.has(&remote_ref(&branch));
+        let server = s.spawn(move || if on_server { crate::rewrite::server_state(project) } else { None });
         // A base branch that isn't on the server yet (a new repository) takes its first commit
         // and its first push from here, like any branch.
         let on_base = is_base(&branch, &base_branch) && on_server;
@@ -521,10 +529,11 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             let base_elsewhere = !on_base && worktree_with(project, &base_branch).is_some();
             let target = git::update_target(on_base || base_elsewhere, &base_branch);
             let incoming = refs.has(&target).then(|| s.spawn(move || count_revs(project, &[target, "^HEAD".into()])));
+            let unpushed = refs.unpushed_revs(project, &branch);
             let ahead = if is_base(&branch, &base_branch) && !on_server {
                 count_revs(project, &["HEAD".into()])?
             } else {
-                count_revs(project, &refs.unpushed_revs(project, &branch))?
+                count_revs(project, &unpushed)?
             };
             let incoming = match incoming {
                 Some(t) => t.join().map_err(|_| "Couldn't compare your branch with the server.".to_string())??,
@@ -535,7 +544,7 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             (0, 0)
         };
         let files = files.join().map_err(|_| "Couldn't read your changes.".to_string())??;
-        let server = if on_server { crate::rewrite::server_state(project) } else { None };
+        let server = server.join().unwrap_or(None);
         Ok(Overview {
             root: project.root.display().to_string(),
             branches: refs.local_branches(),
@@ -547,10 +556,10 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             editor_running,
             strategy: project.config.git.update.clone(),
             push_policy: project.config.git.push.clone(),
-            interrupted: crate::rewrite::interrupted(project),
+            interrupted: interrupted.join().unwrap_or(None),
             replaces_on_server: matches!(server, Some((gone, 0)) if gone > 0),
             server_only: server.map(|(_, foreign)| foreign).unwrap_or(0),
-            landed: crate::rewrite::landed(project).len(),
+            landed: landed.join().unwrap_or(0),
             detached: None,
             branch,
             base_branch: base_branch.clone(),

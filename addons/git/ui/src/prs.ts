@@ -612,8 +612,9 @@ export function prsTab(o: GitOverview) {
                 "div",
                 { class: "col grow min0" },
                 h("span", { class: "row gap-s" }, h("span", { class: "ellipsis" }, x.title), x.draft && h("span", { class: "pill" }, "Draft"), x.head === o.branch && x.sameRepo && h("span", { class: "pill on" }, "This branch")),
-                h("span", { class: "muted small ellipsis" }, `#${x.number} · ${x.mine ? "you" : x.author} · ${x.head} · ${ago(x.updated)}`),
+                h("span", { class: "muted small ellipsis" }, `${x.mine ? "you" : x.author} · ${x.head}`),
               ),
+              h("span", { class: "pr-side" }, h("span", { class: "pr-num" }, `#${x.number}`), h("span", { class: "muted small nowrap" }, ago(x.updated))),
             ),
           ),
         )
