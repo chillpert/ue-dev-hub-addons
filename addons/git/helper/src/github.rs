@@ -6,7 +6,7 @@
 //! never reaches the page.
 
 use crate::gitui;
-use crate::hub::{Log, Project, git, proc};
+use crate::hub::{Project, git, proc};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -495,18 +495,6 @@ pub fn review(project: &Project, number: u64, verdict: &str, body: &str) -> Resu
     }
     let repo = repo(project)?;
     send(project, "POST", &format!("{API}/repos/{}/{}/pulls/{number}/reviews", repo.owner, repo.name), Some(&json!({ "event": event, "body": body }))).map(|_| ())
-}
-
-/// Switches to a pull request's branch, getting it from the server first. Returns warnings,
-/// like `switch_branch`.
-pub fn checkout(log: &Log, project: &Project, number: u64) -> Result<Vec<String>, String> {
-    let repo = repo(project)?;
-    let v = get(project, &format!("/repos/{}/{}/pulls/{number}", repo.owner, repo.name))?;
-    let pr = pr_from(&v, &repo, "");
-    if !pr.same_repo {
-        return Err(format!("#{number} comes from {}'s fork, which the hub doesn't switch to. Open it on GitHub.", pr.author));
-    }
-    gitui::switch_to_server_branch(log, project, &pr.head)
 }
 
 #[cfg(test)]

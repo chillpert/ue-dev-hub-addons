@@ -393,12 +393,6 @@ fn prune(log: &Log, project: &Project, branch: &str, dir: &str, labels: &mut Lab
     }
 }
 
-/// After a branch is renamed, its restore points go along with it.
-pub fn move_points(log: &Log, project: &Project, old: &str, new: &str) {
-    migrate_points(log, project, old);
-    move_dir(log, project, &backup_dir(old), &backup_dir(new));
-}
-
 /// Moves every backup in the folder `from` to the folder `to`.
 fn move_dir(log: &Log, project: &Project, from: &str, to: &str) {
     if from == to {
@@ -1260,11 +1254,6 @@ mod tests {
         assert!(restore_points(&p).unwrap().is_empty());
         let theirs = format!("{}x", backup_dir("feat/x"));
         assert!(restore(&log, &p, &theirs).is_err());
-        // Renaming feat/x to a name that used to share its folder keeps its points.
-        sh(&work, &["switch", "-q", "feat/x"]);
-        sh(&work, &["branch", "-q", "-D", "feat-x"]);
-        crate::gitui::rename_branch(&log, &p, "feat-x").unwrap();
-        assert_eq!(restore_points(&p).unwrap().len(), 1);
     }
 
     #[test]

@@ -18,9 +18,6 @@ A project sets up an addon in its `ue-dev-hub.toml`, in a table named after the 
 [addons]
 default = ["git", "webviews", "onboarding"]   # on for everyone; each person can turn them off
 
-[addons.git]
-branch_prefixes = ["feat", "fix", "chore"]    # kinds offered for new branches (feat/my-work); default: any name
-
 # One sidebar button per page.
 [[addons.webviews.pages]]
 label = "Tasks"

@@ -59,33 +59,6 @@ export interface PushPlan {
   server: string | null;
 }
 
-export interface BranchInfo {
-  name: string;
-  local: boolean;
-  onServer: boolean;
-  current: boolean;
-  base: boolean;
-  /** It was on the server and isn't anymore (usually merged and deleted on GitHub). */
-  gone: boolean;
-  /** Every change in it is on the base branch already. */
-  merged: boolean;
-  /** Commits only on this computer. */
-  unpushed: number;
-  /** Commits only on the server (not here, not on the base branch), and how many of those someone else wrote. */
-  serverOnly: number;
-  others: number;
-  /** Seconds since 1970, of the newest commit. */
-  time: number;
-  subject: string;
-}
-
-export interface DeletedBranch {
-  id: string;
-  name: string;
-  time: number;
-  subject: string;
-  from: "here" | "server" | "both";
-}
 
 export interface RestorePoint {
   id: string;
@@ -284,15 +257,7 @@ export const api = {
   /** `pr`: the pull request it's from, fetched first when the commit isn't on this computer. */
   gitCheckoutCommit: (hash: string, pr?: number) => step<string[]>("Checking out a commit", "checkoutCommit", { hash, pr }),
   gitLeaveDetached: () => step<string[]>("Switching branches", "leaveDetached"),
-  /** `fetch`: ask the server first, so branches it deleted show as gone. */
-  gitBranches: (fetch: boolean) => read<BranchInfo[]>("branches", { fetch }),
-  gitDeletedBranches: () => read<DeletedBranch[]>("deletedBranches"),
-  gitDeleteBranch: (name: string, here: boolean, server: boolean, allowLoss: boolean) => step<{ here: boolean; server: boolean }>("Deleting a branch", "deleteBranch", { name, here, server, allowLoss }),
-  gitRestoreBranch: (id: string) => step<string>("Bringing a branch back", "restoreBranch", { id }),
-  gitRenameBranch: (name: string) => step<{ oldOnServer: boolean }>("Renaming the branch", "renameBranch", { name }),
   gitPull: (push: boolean) => step<UpdateResult>("Updating", "pull", { push }),
-  gitCreateBranch: (name: string) => step<string[]>("Making a branch", "createBranch", { name }),
-  gitSwitchBranch: (name: string) => step<string[]>("Switching branches", "switchBranch", { name }),
   gitStashes: (skip: number, limit: number) => read<StashPage>("stashes", { skip, limit }),
   gitStashPush: (name: string, paths: string[] | null) => step<void>("Stashing", "stashPush", { name, paths }),
   gitStashPop: (id: string) => step<void>("Bringing back a stash", "stashPop", { id }),
@@ -341,5 +306,4 @@ export const api = {
   prMerge: (number: number, method: string) => read<void>("prMerge", { number, method }),
   prReview: (number: number, verdict: "approve" | "requestChanges" | "comment", body: string) => read<void>("prReview", { number, verdict, body }),
   /** Switches to a pull request's branch, getting it from the server first. */
-  prCheckout: (number: number) => step<string[]>("Switching branches", "prCheckout", { number }),
 };

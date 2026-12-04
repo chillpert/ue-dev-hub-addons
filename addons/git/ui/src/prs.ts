@@ -2,6 +2,7 @@
 // merging or closing them. Only for projects whose server is GitHub.
 import { api, hub, type GitOverview, type Pr, type PrCheck, type PrDetails } from "./api";
 import { avatar, confirmDialog, errorText, h, icon, loadAvatars, modal, plural, rerender, toast } from "./host";
+import { face, loadAvatars as loadLoginAvatars } from "./locks";
 
 const p = {
   /// The project's GitHub repository. Null: not on GitHub (or not known yet), so there's no tab.
@@ -83,6 +84,7 @@ export async function loadPrs() {
     const list = await api.prList();
     if (token !== p.token) return;
     p.list = list.open;
+    loadLoginAvatars(list.open.map((x) => x.author));
     p.error = null;
     if (p.sel !== null && !list.open.some((x) => x.number === p.sel) && p.details?.state === "open") p.sel = null;
   } catch (e) {
@@ -207,6 +209,12 @@ export function onShowPrTab(fn: () => void) {
 function showPr(number: number) {
   showTab();
   select(number);
+}
+
+/// Opens the Git page on this pull request, from the hub's branch list.
+export function showPrFromHub(number: number) {
+  hub().app.go("git");
+  showPr(number);
 }
 
 // ---------- Dialogs ----------
@@ -599,6 +607,7 @@ export function prsTab(o: GitOverview) {
             h(
               "div",
               { class: `hist-row ${x.number === p.sel ? "on" : ""}`, onclick: () => select(x.number) },
+              h("span", { title: `@${x.author}` }, face(x.author, 24)),
               h(
                 "div",
                 { class: "col grow min0" },

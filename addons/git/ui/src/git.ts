@@ -1,10 +1,10 @@
 // The Git page: commit, push, update, branches, stashes and history, with the team's rules built in.
 import type { MenuEntry } from "ue-dev-hub-addon-api";
-import { api, type ChangedPath, type Commit, type CommitDetails, type Diff, type FileChange, type FileLock, type GitHistory, type BranchInfo, type DeletedBranch, type GitOverview, type LogEntry, type PushPlan, type RestorePoint, type Stash, type UpdateInfo } from "./api";
+import { api, type ChangedPath, type Commit, type CommitDetails, type Diff, type FileChange, type FileLock, type GitHistory, type GitOverview, type LogEntry, type PushPlan, type RestorePoint, type Stash, type UpdateInfo } from "./api";
 import { avatar, busy as hubBusy, busyLabel, confirmDialog, errorText, h, icon, loadAvatars, modal, plural, rerender, toast } from "./host";
 import { hub, ownStepsRunning } from "./api";
 import { copyUnlockCommands, loadLockData, lockBadgeCount, lockEntries, locksTab, nameOf, resetLocks, setLockPage, showLocks, unlockedChanges, lockFiles } from "./locks";
-import { commitUrl, loadPrContext, openPrFor, loadPrs, onShowPrTab, prCount, prHeaderButton, prsAvailable, prsTab, resetPrs, setPrPage } from "./prs";
+import { commitUrl, loadPrContext, openPrFor, loadPrs, onShowPrTab, prCount, prHeaderButton, prsAvailable, prsTab, resetPrs, setPrPage, showPrFromHub } from "./prs";
 
 /// Something else runs in the hub. Newer hubs also count this page's own steps as busy;
 /// those must not block the page (quick ticks queue behind each other).
@@ -70,7 +70,6 @@ const g = {
   /// Output of this page's last step (push, commit, ...), from hubs that send it.
   log: [] as string[],
   logOpen: false,
-  menuOpen: false,
   /// Changes with every project, so answers for a previous project are dropped.
   token: 0,
   /// Changes with every overview request, so a slow, older answer never replaces a newer one.
@@ -114,7 +113,6 @@ export function resetGit() {
     selStash: null,
     summary: "",
     body: "",
-    menuOpen: false,
     log: [],
   });
   g.token++;
@@ -854,54 +852,6 @@ function assetView(path: string, kind: string, history: Commit[] | null, commit?
 
 // ---------- Header ----------
 
-function branchMenu(o: GitOverview) {
-  return h(
-    "div",
-    { class: "branch-menu", role: "menu" },
-    ...o.branches.map((b) =>
-      h(
-        "button",
-        { class: `branch-item ${b === o.branch ? "on" : ""}`, role: "menuitem", disabled: blocked(), onclick: () => switchBranch(b) },
-        icon("branch", 15),
-        h("span", { class: "mono" }, b),
-        b === o.baseBranch && h("span", { class: "pill" }, "base"),
-        b === o.branch && icon("check", 15),
-      ),
-    ),
-    h(
-      "button",
-      {
-        class: "branch-item new",
-        disabled: blocked(),
-        onclick: () => {
-          g.menuOpen = false;
-          rerender();
-          newBranchDialog();
-        },
-      },
-      icon("plus", 15),
-      "New branch...",
-    ),
-    !o.onBase &&
-      !o.detached &&
-      h(
-        "button",
-        {
-          class: "branch-item new",
-          disabled: blocked(),
-          onclick: () => {
-            g.menuOpen = false;
-            rerender();
-            renameBranchDialog();
-          },
-        },
-        icon("edit", 15),
-        `Rename ${o.branch}...`,
-      ),
-    h("button", { class: "branch-item new", onclick: () => branchesDialog() }, icon("trash", 15), "Delete branches..."),
-  );
-}
-
 function head(o: GitOverview) {
   const spin = (k: string) => g.working === k && h("span", { class: "spinner small" });
   const pullBlock = o.repoBusy ?? (o.detached ? "You're looking at an older version. Go back to your branch first." : null) ?? (o.editorRunning ? "Unreal Editor is open. Close it before you update." : o.strategy !== "rebase" ? "This project updates by merging. Update from the Launch page." : null);
@@ -913,26 +863,8 @@ function head(o: GitOverview) {
       "div",
       { class: "row wrap", style: "gap: 12px" },
       h("h1", {}, "Git"),
-      h(
-        "div",
-        { class: "branch-wrap" },
-        h(
-          "button",
-          {
-            class: "btn branch-btn",
-            "aria-expanded": g.menuOpen ? "true" : "false",
-            title: "Switch or make a branch",
-            onclick: () => {
-              g.menuOpen = !g.menuOpen;
-              rerender();
-            },
-          },
-          icon("branch", 16),
-          h("span", {}, o.detached ? `${o.detached.hash} (older version)` : o.branch),
-          icon("chevronDown", 15),
-        ),
-        g.menuOpen && branchMenu(o),
-      ),
+      // Switching and making branches is in the hub's branch list, under the project name.
+      h("span", { class: "branch-name", title: o.detached ? "An older version is checked out" : "The branch this folder is on" }, icon("branch", 16), h("span", { class: "mono" }, o.detached ? `${o.detached.hash} (older version)` : o.branch)),
       h("span", { class: "muted small" }, o.incoming ? `${plural(o.incoming, "new change")} on ${o.baseBranch}` : `Up to date with ${o.baseBranch}`),
     ),
     h(
@@ -1110,8 +1042,8 @@ function banners(o: GitOverview) {
       h(
         "div",
         { class: "banner warn" },
-        h("div", { class: "col gap-xs grow min0" }, h("strong", {}, `You're on ${o.baseBranch}`), h("p", {}, `Changes reach ${o.baseBranch} only through a pull request, so you can't commit here. Make a branch for your work; your uncommitted changes come along.`)),
-        h("button", { class: "btn small", disabled: blocked(), onclick: () => newBranchDialog() }, icon("plus", 14), "New branch"),
+        h("div", { class: "col gap-xs grow min0" }, h("strong", {}, `You're on ${o.baseBranch}`), h("p", {}, `Changes reach ${o.baseBranch} only through a pull request, so you can't commit here. Make a branch for your work in the branch list under the project name (Ctrl+K); your uncommitted changes come along.`)),
+        h("span", { class: "small muted nowrap" }, "New branch: under the project name"),
       ),
     );
   if (o.editorRunning && !o.repoBusy)
@@ -2636,282 +2568,6 @@ async function reorderCommits(order: string[]) {
   await historyStep("reorder", "Moved the commit.", () => api.gitReorder(all));
 }
 
-// ---------- Branches: deleting the ones you're done with ----------
-
-/// A branch is probably done with when its server copy is gone (its pull request was merged and
-/// GitHub deleted it) or everything in it is on the base branch already.
-const suggested = (b: BranchInfo) => !b.base && !b.current && (b.gone || b.merged);
-
-/// The last list, so the dialog opens at once and Cancel doesn't ask again. `checked`: the server
-/// was asked for it (not only what this computer knew).
-let branchCache: { list: BranchInfo[]; deleted: DeletedBranch[]; checked: boolean; at: number } | null = null;
-
-function branchTags(b: BranchInfo, base: string) {
-  const tag = (text: string, cls = "", title?: string) => h("span", { class: `pill ${cls}`, title }, text);
-  return [
-    b.current && tag("You're on it", "on"),
-    b.base && tag("Base"),
-    b.local && b.onServer && !b.base && tag("Also on the server"),
-    b.gone && tag("Gone from the server", "", "It was on the server and isn't anymore. Usually its pull request was merged and GitHub deleted it."),
-    !b.base && b.merged && tag(`All on ${base}`, "", `Every change in it is on ${base} already.`),
-    b.unpushed > 0 && tag(`${b.unpushed} not pushed`, "changed", "Commits that are only on this computer."),
-    b.serverOnly > 0 && tag(`${b.serverOnly} only on the server`, "changed", "Commits on the server that aren't on this computer."),
-  ];
-}
-
-type Choice = BranchInfo | { restore: string } | { switchTo: string };
-
-async function branchesDialog(refresh: "none" | "local" | "server" = "server") {
-  g.menuOpen = false;
-  rerender();
-  const o = g.overview!;
-  let error: string | null = null;
-  let checking = false;
-  let filter: "suggested" | "all" = branchCache?.list.some(suggested) ? "suggested" : "all";
-  const body = h("div", { class: "col gap-s branches-body" });
-  const status = h("span", { class: "muted small row gap-s" });
-  let closeWith: (v: Choice) => void = () => {};
-
-  const row = (b: BranchInfo) =>
-    h(
-      "div",
-      { class: "branch-row" },
-      icon("branch", 15),
-      h(
-        "div",
-        { class: "col grow min0 gap-xs" },
-        h("span", { class: "mono ellipsis", title: b.name }, b.name),
-        h("div", { class: "row wrap gap-xs" }, ...branchTags(b, o.baseBranch)),
-        h("span", { class: "muted small ellipsis" }, `${b.subject} · ${ago(b.time)}`),
-      ),
-      b.local && !b.current && h("button", { class: "btn small", disabled: blocked() || o.editorRunning, title: o.editorRunning ? "Close Unreal Editor first" : "", onclick: () => closeWith({ switchTo: b.name }) }, "Switch"),
-      h(
-        "button",
-        {
-          class: "btn small danger",
-          disabled: b.base || blocked(),
-          title: b.base ? `${o.baseBranch} is the team's base branch. It can't be deleted from here.` : b.current ? "You're on it. You can still delete it on the server." : "",
-          onclick: () => closeWith(b),
-        },
-        "Delete...",
-      ),
-    );
-
-  const group = (title: string, note: string, items: BranchInfo[]) =>
-    items.length > 0 &&
-    h("div", { class: "branch-group" }, h("div", { class: "branch-group-title" }, h("strong", {}, title), h("span", { class: "muted small" }, `${items.length} · ${note}`)), h("div", { class: "branch-list" }, ...items.map(row)));
-
-  const paint = () => {
-    const list = branchCache?.list ?? null;
-    const shown = (list ?? []).filter((b) => filter === "all" || suggested(b));
-    const nSuggested = (list ?? []).filter(suggested).length;
-    status.replaceChildren(...(checking ? [h("span", { class: "spinner small" }), "Checking the server..."] : branchCache?.checked ? [`Checked ${ago(branchCache.at / 1000)}`] : []));
-    const deletedList = branchCache?.deleted ?? [];
-    body.replaceChildren(
-      h(
-        "div",
-        { class: "row between wrap" },
-        h(
-          "div",
-          { class: "segmented small-seg", role: "radiogroup", "aria-label": "Which branches" },
-          h("button", { class: `seg ${filter === "all" ? "on" : ""}`, onclick: () => ((filter = "all"), paint()) }, "All branches"),
-          h(
-            "button",
-            { class: `seg ${filter === "suggested" ? "on" : ""}`, title: "Branches whose server copy is gone, or whose changes are all on the base branch", onclick: () => ((filter = "suggested"), paint()) },
-            "Probably done with",
-            nSuggested ? h("span", { class: "count" }, nSuggested) : null,
-          ),
-        ),
-        status,
-      ),
-      error ? h("div", { class: "banner error small" }, h("p", { class: "pre" }, error)) : "",
-      !list
-        ? h("div", { class: "loading-row" }, h("span", { class: "spinner" }), h("span", { class: "muted small" }, "Reading your branches..."))
-        : !shown.length
-          ? h("p", { class: "muted small" }, filter === "suggested" ? "Nothing to clean up: every branch still has work that isn't on the base branch." : "No branches.")
-          : h(
-              "div",
-              { class: "col gap-s" },
-              group("On this computer", "your local branches, some also on the server", shown.filter((b) => b.local)),
-              group("Only on the server", "nobody has them on this computer", shown.filter((b) => !b.local)),
-            ),
-      deletedList.length === 0
-        ? ""
-        : h(
-            "details",
-            { class: "deleted-branches" },
-            h("summary", { class: "muted small" }, `Recently deleted (${deletedList.length})`),
-            h(
-              "div",
-              { class: "branch-list" },
-              ...deletedList.map((d) =>
-                h(
-                  "div",
-                  { class: "branch-row" },
-                  icon("trash", 15),
-                  h("div", { class: "col grow min0" }, h("span", { class: "mono ellipsis" }, d.name), h("span", { class: "muted small ellipsis" }, `Deleted ${d.from === "server" ? "on the server" : d.from === "both" ? "here and on the server" : "here"} ${ago(d.time)} · ${d.subject}`)),
-                  h("button", { class: "btn small", disabled: blocked(), onclick: () => closeWith({ restore: d.id }) }, "Bring back"),
-                ),
-              ),
-            ),
-            h("p", { class: "muted small" }, "Bringing one back makes it a branch on this computer again. Push it to put it on the server."),
-          ),
-    );
-  };
-
-  /// What this computer knows comes at once; then the server is asked and the list updated.
-  const load = async (fromServer: boolean) => {
-    error = null;
-    try {
-      if (!branchCache || refresh !== "none") {
-        const [list, deleted] = await Promise.all([api.gitBranches(false), api.gitDeletedBranches().catch(() => [])]);
-        branchCache = { list, deleted, checked: false, at: Date.now() };
-        if (list.some(suggested) && filter === "all" && refresh === "server") filter = "suggested";
-        paint();
-      }
-      if (!fromServer) return;
-      checking = true;
-      paint();
-      const list = await api.gitBranches(true);
-      branchCache = { list, deleted: branchCache?.deleted ?? [], checked: true, at: Date.now() };
-    } catch (e) {
-      error = errorText(e);
-    }
-    checking = false;
-    paint();
-  };
-
-  paint();
-  // A list checked with the server in the last two minutes is good enough to open with.
-  const fresh = !!branchCache?.checked && Date.now() - branchCache.at < 120000;
-  load(refresh === "server" && !fresh);
-  const chosen = await modal<Choice | null>((done) => {
-    closeWith = done;
-    return h(
-      "div",
-      { class: "card wide branches-card" },
-      h(
-        "div",
-        { class: "row between" },
-        h("h2", {}, "Delete branches"),
-        h(
-          "button",
-          {
-            class: "btn small",
-            title: "Ask the server again",
-            onclick: () => {
-              refresh = "server";
-              load(true);
-            },
-          },
-          icon("refresh", 14),
-          "Look again",
-        ),
-      ),
-      h("p", { class: "muted small" }, "Branches you're done with can go. Nothing that exists only here or only on the server goes without you confirming it, and every deleted branch can be brought back."),
-      body,
-      h("div", { class: "actions end" }, h("button", { class: "btn", onclick: () => done(null) }, "Close")),
-    );
-  }, null);
-  if (!chosen) return;
-  if ("switchTo" in chosen) return switchBranch(chosen.switchTo);
-  if ("restore" in chosen) {
-    const name = await run("restore-branch", () => api.gitRestoreBranch(chosen.restore));
-    if (name) toast(`Brought back ${name}.`);
-    return branchesDialog(name ? "local" : "none");
-  }
-  const deleted = await deleteBranchDialog(chosen);
-  // Cancel goes back to the same list; a deletion reads it again from this computer.
-  branchesDialog(deleted ? "local" : "none");
-}
-
-/// Asks where to delete a branch and makes sure the person sees what goes. Work that's nowhere
-/// else has to be confirmed by typing the branch's name.
-async function deleteBranchDialog(b: BranchInfo): Promise<boolean> {
-  const o = g.overview!;
-  const pr = openPrFor(b.name);
-  const answer = await modal<{ here: boolean; server: boolean; allowLoss: boolean } | null>((close) => {
-    let here = b.local && !b.current;
-    let server = b.onServer && b.others === 0 && (!b.local || b.merged || b.gone);
-    let typed = "";
-    const info = h("div", { class: "col gap-s" });
-    const okBtn = h("button", { class: "btn danger" }, "Delete") as HTMLButtonElement;
-    const paint = () => {
-      const losesHere = here && b.unpushed > 0;
-      const losesServer = server && b.serverOnly > 0;
-      const mustType = losesHere || losesServer;
-      info.replaceChildren(
-        ...[
-          losesHere &&
-            h(
-              "div",
-              { class: "banner error small" },
-              h("p", {}, `${plural(b.unpushed, "commit")} on this computer ${b.unpushed === 1 ? "is" : "are"} nowhere else: not on the server and not on ${o.baseBranch}. Deleting the branch here takes ${b.unpushed === 1 ? "it" : "them"} away (a backup is kept, see below).`),
-            ),
-          losesServer && h("div", { class: "banner error small" }, h("p", {}, `${plural(b.serverOnly, "commit")} of yours on the server ${b.serverOnly === 1 ? "isn't" : "aren't"} on this computer or on ${o.baseBranch}.`)),
-          server && pr && h("div", { class: "banner warn small" }, h("p", {}, `Pull request #${pr.number} "${pr.title}" is open for this branch. Deleting the branch on the server closes it.`)),
-          !losesHere && !losesServer && (b.merged || b.gone) && h("p", { class: "small" }, b.merged ? `Everything in it is on ${o.baseBranch} already, so nothing is lost.` : "Its server copy is gone already."),
-          mustType &&
-            h(
-              "label",
-              { class: "field" },
-              h("span", { class: "small muted" }, "Type the branch's name to confirm"),
-              h("input", {
-                type: "text",
-                name: "confirm-branch",
-                placeholder: b.name,
-                value: typed,
-                oninput: (e: Event) => {
-                  typed = (e.target as HTMLInputElement).value;
-                  okBtn.disabled = !(here || server) || typed.trim() !== b.name;
-                },
-              }),
-            ),
-          h("p", { class: "muted small" }, "A backup stays on this computer. Bring it back any time under Branches > Recently deleted."),
-        ].filter(Boolean) as HTMLElement[],
-      );
-      okBtn.disabled = !(here || server) || (mustType && typed.trim() !== b.name);
-      okBtn.onclick = () => close({ here, server, allowLoss: mustType });
-    };
-    const option = (label: string, note: string, checked: boolean, disabled: boolean, set: (v: boolean) => void) =>
-      h(
-        "label",
-        { class: `option ${disabled ? "disabled" : ""}` },
-        h("input", { type: "checkbox", checked, disabled, onchange: (e: Event) => (set((e.target as HTMLInputElement).checked), paint()) }),
-        h("span", { class: "col" }, h("span", {}, label), h("span", { class: "muted small" }, note)),
-      );
-    paint();
-    return h(
-      "div",
-      { class: "card" },
-      h("h2", {}, `Delete ${b.name}?`),
-      h("div", { class: "row wrap gap-xs" }, ...branchTags(b, o.baseBranch)),
-      b.local &&
-        option(
-          "On this computer",
-          b.current ? "You're on it. Switch to another branch first." : "Removes the branch here. Your files don't change.",
-          here,
-          b.current,
-          (v) => (here = v),
-        ),
-      b.onServer &&
-        option(
-          "On the server",
-          b.others > 0 ? `Blocked: it has ${plural(b.others, "commit")} by someone else that ${b.others === 1 ? "isn't" : "aren't"} on ${o.baseBranch}.` : "Removes it for everyone. Only goes ahead if nobody pushed to it since.",
-          server,
-          b.others > 0,
-          (v) => (server = v),
-        ),
-      info,
-      h("div", { class: "actions end" }, h("button", { class: "btn", onclick: () => close(null) }, "Cancel"), okBtn),
-    );
-  }, null);
-  if (!answer) return false;
-  const r = await run("delete-branch", () => api.gitDeleteBranch(b.name, answer.here, answer.server, answer.allowLoss));
-  if (r) toast(`Deleted ${b.name}${r.here && r.server ? " here and on the server" : r.server ? " on the server" : ""}.`);
-  return !!r;
-}
-
 // ---------- Stashes ----------
 
 function stashesTab(o: GitOverview) {
@@ -3019,15 +2675,7 @@ export function gitScreen() {
   const tab = { changes: changesTab, history: historyTab, stashes: stashesTab, locks: locksTab, prs: prsTab }[g.tab === "prs" && !prsAvailable() ? "changes" : g.tab];
   return h(
     "main",
-    {
-      class: "main git-main",
-      onmousedown: (e: MouseEvent) => {
-        if (g.menuOpen && !(e.target as HTMLElement).closest(".branch-wrap")) {
-          g.menuOpen = false;
-          rerender();
-        }
-      },
-    },
+    { class: "main git-main" },
     head(o),
     g.error &&
       h(
@@ -3047,6 +2695,23 @@ export function gitScreen() {
 }
 
 /// Called when the page opens.
+/// The hub went to another folder, or this folder's branch changed: load everything again, on
+/// the same tab.
+export function projectChangedGit(reason?: string) {
+  if (reason !== "folder" && reason !== "branch") return;
+  const tab = g.tab;
+  resetGit();
+  g.tab = tab;
+  if (hub().app.activePage() === "git") enterGit();
+}
+
+/// Entries for the hub's branch list: a branch's open pull request.
+export function gitBranchMenu(row: { branch: string | null }) {
+  const pr = row.branch ? openPrFor(row.branch) : undefined;
+  if (!pr) return [];
+  return [{ label: `Open pull request #${pr.number}`, onClick: () => showPrFromHub(pr.number) }];
+}
+
 export function enterGit() {
   loadGit();
   loadLocks();
@@ -3366,53 +3031,19 @@ async function dropStash(s: Stash) {
   if (done) toast("Deleted the stash.");
 }
 
-async function switchBranch(name: string) {
-  g.menuOpen = false;
-  const o = g.overview!;
-  rerender();
-  if (name === o.branch) return;
-  if (o.editorRunning) {
-    toast("Unreal Editor is open. Save your work and close it before you switch branches.", "error");
+/// Switches to a pull request's branch, which may not be on this computer yet, the way the hub's
+/// branch list does it (it asks about uncommitted changes). Pull requests from forks were
+/// refused before this is offered.
+async function checkoutPr(_number: number, branch: string) {
+  const app = hub().app;
+  if (typeof app.switchBranch !== "function") {
+    toast("Update UE Dev Hub to switch to a pull request's branch from here.", "error");
     return;
   }
-  if (o.files.length) {
-    const go = await modal<boolean>(
-      (close) =>
-        h(
-          "div",
-          { class: "card" },
-          h("h2", {}, `Switch to ${name}?`),
-          h("p", { class: "muted" }, `You have ${plural(o.files.length, "uncommitted change")} on ${o.branch}. Commit them first, or stash them to bring back later.`),
-          h("div", { class: "actions end" }, h("button", { class: "btn", onclick: () => close(false) }, "Cancel"), h("button", { class: "btn primary", onclick: () => close(true) }, icon("box", 16), "Stash and switch")),
-        ),
-      false,
-    );
-    if (!go || !(await stashDialog(true))) return;
-  }
-  const warnings = await run("switch", () => api.gitSwitchBranch(name));
-  if (warnings) {
-    afterBranchChange();
-    toast(`Switched to ${name}.`);
-    warnings.forEach((w) => toast(w, "error"));
-  }
-}
-
-/// Switches to a pull request's branch, which may not be on this computer yet.
-async function checkoutPr(number: number, branch: string) {
-  const o = g.overview!;
-  if (o.editorRunning) {
-    toast("Unreal Editor is open. Save your work and close it before you switch branches.", "error");
-    return;
-  }
-  if (o.files.length) {
-    toast(`You have ${plural(o.files.length, "uncommitted change")}. Commit or stash them first, so they don't end up on the other branch.`, "error");
-    return;
-  }
-  const warnings = await run("switch", () => api.prCheckout(number));
-  if (warnings) {
-    afterBranchChange();
-    toast(`Switched to ${branch}.`);
-    warnings.forEach((w) => toast(w, "error"));
+  try {
+    await app.switchBranch(branch);
+  } catch (e) {
+    toast(errorText(e), "error");
   }
 }
 
@@ -3451,161 +3082,3 @@ function afterBranchChange() {
   if (g.overview?.branch) hub().app.setBranch(g.overview.branch);
 }
 
-/// What's wrong with `name` for a new branch, by Git's rules (git check-ref-format --branch).
-/// Any name Git accepts is fine; the helper asks Git itself before making the branch.
-export function branchNameProblem(name: string, existing: string[]): string {
-  if (!name) return "";
-  if (/\s/.test(name)) return "No spaces. Use dashes between words, like fix/save-menu-crash.";
-  const invalid =
-    name === "@" ||
-    name === "HEAD" ||
-    name.startsWith("-") ||
-    name.startsWith("/") ||
-    name.endsWith("/") ||
-    name.endsWith(".") ||
-    name.includes("..") ||
-    name.includes("//") ||
-    name.includes("@{") ||
-    /[\u0000-\u001f\u007f~^:?*[\\]/.test(name) ||
-    name.split("/").some((part) => part.startsWith(".") || part.endsWith(".lock"));
-  if (invalid) return "Git doesn't accept that name. Use letters, numbers, dashes and slashes, like fix/save-menu-crash.";
-  if (existing.some((b) => b.toLowerCase() === name.toLowerCase())) return "A branch with this name already exists.";
-  return "";
-}
-
-/// The kinds of branch the team picks from, like "feat" for feat/my-work, from `branch_prefixes`
-/// in [addons.git] of ue-dev-hub.toml. Empty: any name. Bad entries and repeats are left out.
-function branchPrefixes(): string[] {
-  const list = hub().app.settings<{ branch_prefixes?: unknown }>()?.branch_prefixes;
-  if (!Array.isArray(list)) return [];
-  const ok = list.filter((p): p is string => typeof p === "string" && /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(p));
-  return [...new Set(ok)];
-}
-
-/// Asks for a branch name, with the team's kinds of branch (feat/, fix/...) to pick from.
-function branchNameDialog(opts: { title: string; ok: string; okIcon: string; start?: string; others: string[]; note: (full: () => string) => Node | null }) {
-  const prefixes = branchPrefixes();
-  const start = opts.start ?? "";
-  const startKind = prefixes.find((p) => start.startsWith(`${p}/`)) ?? (start ? "" : prefixes[0] ?? "");
-  return modal<string | null>((close) => {
-    let kind = startKind;
-    let words = startKind ? start.slice(startKind.length + 1) : start;
-    const full = () => (kind ? `${kind}/${words}` : words);
-    const err = h("p", { class: "small error-text min-line" });
-    const preview = h("span", { class: "mono" }, full());
-    const create = h("button", { class: "btn primary", disabled: true, onclick: () => close(full()) }, icon(opts.okIcon, 16), opts.ok) as HTMLButtonElement;
-    const refresh = () => {
-      preview.textContent = full();
-      const problem = words ? branchNameProblem(full(), opts.others) : "";
-      err.textContent = problem;
-      create.disabled = !words || !!problem || full() === start;
-    };
-    const seg =
-      prefixes.length > 0 &&
-      h(
-        "div",
-        { class: "segmented wrap", role: "radiogroup", "aria-label": "Kind of branch" },
-        ...prefixes.map((k) =>
-          h(
-            "button",
-            {
-              class: `seg ${k === kind ? "on" : ""}`,
-              role: "radio",
-              "aria-checked": k === kind ? "true" : "false",
-              onclick: (e: Event) => {
-                kind = k;
-                const me = e.currentTarget as HTMLElement;
-                me.parentElement!.querySelectorAll(".seg").forEach((el) => {
-                  el.classList.toggle("on", el === me);
-                  el.setAttribute("aria-checked", el === me ? "true" : "false");
-                });
-                refresh();
-              },
-            },
-            k,
-          ),
-        ),
-      );
-    queueMicrotask(refresh);
-    return h(
-      "div",
-      { class: "card" },
-      h("h2", {}, opts.title),
-      seg && h("div", { class: "field" }, h("span", { class: "small muted" }, "What kind of work?"), seg),
-      h(
-        "label",
-        { class: "field" },
-        h("span", { class: "small muted" }, "Name"),
-        h("input", {
-          type: "text",
-          name: "branch-name",
-          value: words,
-          placeholder: seg ? "save-menu-crash" : "fix/save-menu-crash",
-          oninput: (e: Event) => {
-            words = (e.target as HTMLInputElement).value.trim();
-            refresh();
-          },
-          onkeydown: (e: KeyboardEvent) => {
-            if (e.key === "Enter" && !create.disabled) close(full());
-          },
-        }),
-        err,
-      ),
-      opts.note(full),
-      h(
-        "div",
-        { class: "row between wrap" },
-        seg ? h("span", { class: "small muted" }, "Branch: ", preview) : h("span"),
-        h("div", { class: "actions" }, h("button", { class: "btn", onclick: () => close(null) }, "Cancel"), create),
-      ),
-    );
-  }, null);
-}
-
-async function newBranchDialog() {
-  const o = g.overview!;
-  if (o.editorRunning) {
-    toast("Unreal Editor is open. Save your work and close it before you make a branch.", "error");
-    return;
-  }
-  const name = await branchNameDialog({
-    title: "New branch",
-    ok: "Make branch",
-    okIcon: "plus",
-    others: o.branches,
-    note: () => h("p", { class: "small muted" }, "Starts from the latest ", h("span", { class: "mono" }, o.baseBranch), o.files.length ? `. Your ${plural(o.files.length, "uncommitted change")} come along.` : "."),
-  });
-  if (!name) return;
-  const warnings = await run("branch", () => api.gitCreateBranch(name));
-  if (warnings) {
-    afterBranchChange();
-    toast(`Made ${name} and switched to it.`);
-    warnings.forEach((w) => toast(w, "error"));
-  }
-}
-
-async function renameBranchDialog() {
-  const o = g.overview!;
-  const old = o.branch;
-  const name = await branchNameDialog({
-    title: `Rename ${old}`,
-    ok: "Rename",
-    okIcon: "check",
-    start: old,
-    others: o.branches.filter((b) => b !== old),
-    note: () =>
-      h(
-        "p",
-        { class: "small muted" },
-        o.onServer
-          ? `Only the name on this computer changes, and your restore points come along. The server keeps ${old}, with any pull request on it; Push puts the branch there under the new name. Delete the old one on GitHub once you don't need it.`
-          : "Only the name changes. Your commits and restore points come along.",
-      ),
-  });
-  if (!name) return;
-  const r = await run("rename", () => api.gitRenameBranch(name));
-  if (r) {
-    afterBranchChange();
-    toast(r.oldOnServer ? `Renamed to ${name}. ${old} is still on the server until you delete it there.` : `Renamed to ${name}.`);
-  }
-}

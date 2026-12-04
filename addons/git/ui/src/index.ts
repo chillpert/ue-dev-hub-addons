@@ -1,7 +1,7 @@
 // The Git addon's page, as the hub loads it.
 import type { Activate } from "ue-dev-hub-addon-api";
 import { setHub } from "./api";
-import { enterGit, gitScreen, listenToLog, resetGit } from "./git";
+import { enterGit, gitBranchMenu, gitScreen, listenToLog, projectChangedGit, resetGit } from "./git";
 import { prSettingsView } from "./prs";
 import "./style.css";
 
@@ -15,7 +15,12 @@ const activate: Activate = (hub) => {
   hub.ui.registerIcon("git-history", '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>');
   hub.ui.registerIcon("unlock", '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>');
   listenToLog();
-  return { pages: { git: { render: gitScreen, enter: enterGit, reset: resetGit } }, settings: { render: prSettingsView } };
+  return {
+    pages: { git: { render: gitScreen, enter: enterGit, reset: resetGit } },
+    settings: { render: prSettingsView },
+    projectChanged: projectChangedGit,
+    branchMenu: gitBranchMenu,
+  };
 };
 
 export default activate;

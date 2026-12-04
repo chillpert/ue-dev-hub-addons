@@ -208,8 +208,8 @@ async function loadBranchFiles(force = false) {
   rerender();
 }
 
-/// Loads the pictures of everyone who holds a lock, once.
-function loadAvatars(logins: string[]) {
+/// Loads the pictures of these GitHub logins (lock owners, pull request authors), once.
+export function loadAvatars(logins: string[]) {
   const missing = [...new Set(logins)].filter((l) => l && !k.askedAvatars.has(l));
   if (!missing.length) return;
   for (const l of missing) k.askedAvatars.add(l);
@@ -669,7 +669,7 @@ function hue(login: string) {
 }
 
 /// The person's GitHub picture, or their initials until it's there.
-function face(login: string, size = 16) {
+export function face(login: string, size = 16) {
   const src = k.avatars[login];
   return src
     ? h("img", { class: "face", src, alt: "", style: `width:${size}px;height:${size}px` })

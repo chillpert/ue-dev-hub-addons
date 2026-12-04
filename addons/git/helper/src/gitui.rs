@@ -214,47 +214,6 @@ pub fn checkout_commit(log: &Log, project: &Project, hash: &str, pr: Option<u64>
     Ok(warnings)
 }
 
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct Renamed {
-    /// The old name is still on the server: Push puts the branch there under the new name,
-    /// and the old one stays until someone deletes it (it may have a pull request).
-    pub old_on_server: bool,
-}
-
-/// Renames the current branch. Its restore points move along. The server isn't touched.
-pub fn rename_branch(log: &Log, project: &Project, new_name: &str) -> Result<Renamed, String> {
-    ensure_idle(project)?;
-    let old = current_branch(project)?;
-    let base = project.default_branch();
-    if is_base(&old, &base) {
-        return Err(format!("{base} is the team's base branch, so it can't be renamed from here."));
-    }
-    if let Some(problem) = branch_name_problem(project, new_name) {
-        return Err(problem);
-    }
-    if is_base(new_name, &base) {
-        return Err(format!("{base} is the team's base branch. Pick another name."));
-    }
-    if new_name == old {
-        return Err("That's its name already.".into());
-    }
-    // Names are case-insensitive on Windows, so "Fix/X" next to "fix/x" would clash.
-    if local_branches(project)?.iter().any(|b| b.eq_ignore_ascii_case(new_name) && *b != old) {
-        return Err("A branch with this name already exists.".into());
-    }
-    // Pushing under the name of someone else's branch would put your work on it.
-    if !new_name.eq_ignore_ascii_case(&old) && ref_exists(project, &remote_ref(new_name)) {
-        return Err(format!("There's a branch called {new_name} on the server already. Pick another name."));
-    }
-    let old_on_server = ref_exists(project, &remote_ref(&old));
-    run_ok(log, project, &["branch", "-m", &old, new_name], "Couldn't rename the branch.")?;
-    // The old upstream would make Git push to the old name; the hub's Push sets the new one.
-    let _ = run(log, project, &["branch", "--unset-upstream", new_name]);
-    crate::rewrite::move_points(log, project, &old, new_name);
-    Ok(Renamed { old_on_server })
-}
-
 /// Goes back from a commit checked out on its own to the branch it came from.
 pub fn leave_detached(log: &Log, project: &Project) -> Result<Vec<String>, String> {
     let d = detached(project).ok_or("You're on a branch already.")?;
@@ -1107,12 +1066,14 @@ pub fn pull(log: &Log, project: &Project, push: bool) -> Result<git::UpdateResul
 
 /// Whether Git accepts `name` as a branch name, exactly as written. Git decides, so the page
 /// allows every name Git does, like `feat/x+y` or non-English letters.
+#[cfg(test)]
 fn is_branch_name(project: &Project, name: &str) -> bool {
     // check-ref-format would expand "@{-1}" to another branch's name, so the answer must match.
     !name.is_empty() && !name.starts_with('-') && name != "@" && read(project, &["check-ref-format", "--branch", name]).is_ok_and(|o| o.ok && o.stdout == name)
 }
 
 /// What's wrong with `name` for a new branch, if anything.
+#[cfg(test)]
 pub fn branch_name_problem(project: &Project, name: &str) -> Option<String> {
     if name.is_empty() {
         return Some("Give the branch a name.".into());
@@ -1134,6 +1095,7 @@ pub fn branch_name_problem(project: &Project, name: &str) -> Option<String> {
 /// The kinds of branch the team set in `branch_prefixes` of [addons.git] in ue-dev-hub.toml
 /// (ue-dev-hub.local.toml next to it wins, as in the hub). Empty: any name goes. Entries that
 /// aren't plain words are left out, the same as on the page.
+#[cfg(test)]
 pub fn branch_prefixes(project: &Project) -> Vec<String> {
     let Some(dir) = project.uproject.parent() else { return vec![] };
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok().and_then(|t| t.parse::<toml::Table>().ok());
@@ -1181,6 +1143,7 @@ fn switch(log: &Log, project: &Project, args: &[&str], name: &str) -> Result<Vec
     Ok(warnings)
 }
 
+#[cfg(test)]
 pub fn create_branch(log: &Log, project: &Project, name: &str) -> Result<Vec<String>, String> {
     if let Some(problem) = branch_name_problem(project, name) {
         return Err(problem);
@@ -1235,24 +1198,6 @@ pub fn switch_branch(log: &Log, project: &Project, name: &str) -> Result<Vec<Str
         let _ = std::fs::remove_file(p);
     }
     Ok(warnings)
-}
-
-/// Switches to a branch that's on the server, like a pull request's, making the branch on this
-/// computer if there's none yet.
-pub fn switch_to_server_branch(log: &Log, project: &Project, name: &str) -> Result<Vec<String>, String> {
-    if name.is_empty() || name.starts_with('-') {
-        return Err(format!("There's no branch called {name} on the server."));
-    }
-    ensure_idle(project)?;
-    if !changes(project)?.is_empty() {
-        return Err("You have uncommitted changes. Commit or stash them first, so they don't end up on the other branch.".into());
-    }
-    ensure_editor_closed(project, "switch branches")?;
-    run_ok(log, project, &["fetch", "origin", &format!("+refs/heads/{name}:refs/remotes/origin/{name}")], "Couldn't get the branch from the server.")?;
-    if !local_branches(project)?.iter().any(|b| b == name) {
-        run_ok(log, project, &["branch", "--track", name, &format!("refs/remotes/origin/{name}")], "Couldn't make the branch on this computer.")?;
-    }
-    switch_branch(log, project, name)
 }
 
 // ---------- Stashes ----------
@@ -2887,34 +2832,5 @@ pub(crate) mod tests {
         assert!(leave_detached(&log, &p).is_err());
     }
 
-    #[test]
-    fn renames_the_branch_and_keeps_its_restore_points() {
-        let work = scenario("branchrename");
-        let p = project(&work);
-        let log = Log::default();
-        commit_file(&log, &p, "A.txt", b"a\n");
-        commit_file(&log, &p, "B.txt", b"b\n");
-        let own = crate::rewrite::own_hashes(&p);
-        crate::rewrite::reword(&log, &p, &own[0], "Renamed B", "").unwrap();
-        assert!(rename_branch(&log, &p, "feat/x").unwrap_err().contains("already"));
-        assert!(rename_branch(&log, &p, "bad name").is_err());
-        assert!(rename_branch(&log, &p, "develop").is_err());
-        // A teammate's branch on the server keeps its name to itself.
-        let seed = work.parent().unwrap().join("seed");
-        sh(&seed, &["push", "-q", "origin", "HEAD:refs/heads/feat/theirs"]);
-        sh(&work, &["fetch", "-q", "origin"]);
-        assert!(rename_branch(&log, &p, "feat/theirs").unwrap_err().contains("on the server"));
-        let r = rename_branch(&log, &p, "feat/better-name").unwrap();
-        assert!(r.old_on_server);
-        assert_eq!(current_branch(&p).unwrap(), "feat/better-name");
-        let points = crate::rewrite::restore_points(&p).unwrap();
-        assert!(points[0].label.contains("editing the message"), "{points:?}");
-        // Push puts it on the server under the new name; the old name stays there.
-        assert!(push(&log, &p).unwrap().published);
-        assert!(sh(&work, &["ls-remote", "origin", "refs/heads/feat/better-name"]).contains("feat/better-name"));
-        assert!(sh(&work, &["ls-remote", "origin", "refs/heads/feat/x"]).contains("feat/x"));
-        sh(&work, &["switch", "-q", "develop"]);
-        assert!(rename_branch(&log, &p, "dev2").is_err());
-    }
 
 }
