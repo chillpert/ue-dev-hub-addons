@@ -5,11 +5,7 @@ def fresh(name):
 def c(msg, f):
     write(f, msg + "\n"); git("add", "-A"); git("commit", "-qm", msg)
 for b in ["feat-pts", "feat/pts", "feat-shared", "feat/shared"]: git("branch", "-D", b)
-fresh("feat/pts"); c("p1", "Docs/p1.txt"); c("p2", "Docs/p2.txt")
-h.call("reword", {"hash": out("rev-parse", "HEAD"), "summary": "p2 reworded"})
-n0 = len(h.call("restorePoints")[1])
-git("branch", "-D", "feat/pts-renamed"); show("rename feat/pts -> feat/pts-renamed", h.call("renameBranch", {"name": "feat/pts-renamed"}))
-print("points before", n0, "after", len(h.call("restorePoints")[1]))
+print("=== BUG-5 (restore points across a rename) moved to the hub: it renames branches now")
 fresh("feat/shared"); c("shared-a", "Docs/sa.txt"); h.call("reword", {"hash": out("rev-parse", "HEAD"), "summary": "shared-a reworded"})
 fresh("feat-shared"); c("other branch", "Docs/sb.txt")
 show("restorePoints on feat-shared", h.call("restorePoints"))

@@ -21,7 +21,7 @@ def commit_file(text, msg, f="Docs/push-test.txt"):
     write(f, text); h.call("stage", {"paths": [f]})
     r = h.call("commit", {"summary": msg, "body": "", "paths": [f]}); assert r[0], r
 
-show("createBranch", h.call("createBranch", {"name": "feat/push-test"}))
+git("switch", "-q", "--no-track", "-c", "feat/push-test", "develop")
 commit_file("one\n", "Push test one")
 show("B2 push publish", h.call("push"))
 print("server==local", out("ls-remote", "origin", "refs/heads/feat/push-test")[:40] == out("rev-parse", "HEAD"), "upstream", out("rev-parse", "--abbrev-ref", "@{u}"))
@@ -32,7 +32,7 @@ write("Docs/teammate.txt", "from ben\n", cwd=TM); git("add", "-A", cwd=TM); git(
 commit_file("two\n", "Push test two")
 show("push", h.call("push"))
 ok, ov, _ = h.call("overview"); print({k: ov[k] for k in ["ahead", "onServer", "incoming", "replacesOnServer", "landed"]})
-ok, br, _ = h.call("branches", {"fetch": True}); print([b for b in br if b["name"] == "feat/push-test"])
+git("fetch", "-q"); print("feat/push-test here", out("rev-parse", "--short", "feat/push-test"), "server", out("rev-parse", "--short", "origin/feat/push-test"), "ahead/behind", out("rev-list", "--left-right", "--count", "feat/push-test...origin/feat/push-test"))
 print("=== B3b pull: does it bring the teammate's server commit?")
 show("pull", h.call("pull", {"push": False}))
 print("has teammate commit:", "Teammate adds a note" in out("log", "--format=%s", "-10"))

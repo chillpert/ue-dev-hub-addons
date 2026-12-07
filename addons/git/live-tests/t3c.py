@@ -21,7 +21,7 @@ tm_commit("Docs/teammate2.txt", "Teammate pushes to feat/push-test", "feat/push-
 srv = out("ls-remote", "origin", "refs/heads/feat/push-test")[:40]
 commit_file("three\n", "Push test three")
 ok, ov, _ = h.call("overview"); print("overview before fetch", {k: ov[k] for k in ["ahead", "onServer", "incoming", "replacesOnServer"]})
-ok, br, _ = h.call("branches", {"fetch": True}); print([b for b in br if b["name"] == "feat/push-test"])
+git("fetch", "-q"); print("feat/push-test here", out("rev-parse", "--short", "feat/push-test"), "server", out("rev-parse", "--short", "origin/feat/push-test"), "ahead/behind", out("rev-list", "--left-right", "--count", "feat/push-test...origin/feat/push-test"))
 ok, ov, _ = h.call("overview"); print("overview after fetch", {k: ov[k] for k in ["ahead", "onServer", "incoming", "replacesOnServer"]})
 show("push", h.call("push"))
 print("server unchanged:", out("ls-remote", "origin", "refs/heads/feat/push-test")[:40] == srv)

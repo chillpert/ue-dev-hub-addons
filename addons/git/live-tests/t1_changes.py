@@ -12,9 +12,8 @@ show("stage", h.call("stage", {"paths": ["Docs/Plan1.txt"]}))
 show("commit on develop", h.call("commit", {"summary": "x", "body": "", "paths": ["Docs/Plan1.txt"]}))
 print(state())
 
-print("=== C1 createBranch carries the change along")
-show("createBranch bad name", h.call("createBranch", {"name": "My Branch"}))
-show("createBranch", h.call("createBranch", {"name": "feat/changes-test"}))
+print("=== C1 a new branch carries the change along (branch names are the hub's now)")
+git("switch", "-q", "--no-track", "-c", "feat/changes-test", "develop")
 print(state())
 
 print("=== C2 overview with unicode, spaces, renames, deletes, untracked")

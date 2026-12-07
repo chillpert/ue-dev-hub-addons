@@ -7,7 +7,7 @@ git("reset", "-q", "--hard"); git("clean", "-fdq"); git("switch", "-q", "develop
 for b in ["feat/get-test", "feat/evict"]:
     git("branch", "-D", b); git("push", "-q", "origin", "--delete", b)
 print("=== BUG-3")
-h.call("createBranch", {"name": "feat/get-test"})
+git("switch", "-q", "--no-track", "-c", "feat/get-test", "develop")
 def cm(f, msg):
     write(f, f"{msg} {time.time()}\n"); h.call("stage", {"paths": [f]}); assert h.call("commit", {"summary": msg, "body": "", "paths": [f]})[0]
 cm("Docs/get1.txt", "get one"); h.call("push")

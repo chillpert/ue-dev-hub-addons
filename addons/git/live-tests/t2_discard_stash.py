@@ -54,7 +54,6 @@ asset("Content/Props_tmp/T_Tmp.uasset", 8)
 write("Docs/Plan1.txt", "c\n")
 show("discard asset w/ editor", h.call("discard", {"path": "Content/Props_tmp/T_Tmp.uasset"}))
 show("discard text w/ editor", h.call("discard", {"path": "Docs/Plan1.txt"}))
-show("switch w/ editor", h.call("switchBranch", {"name": "develop"}))
 show("stashPush w/ editor", h.call("stashPush", {"name": "editor", "paths": None}))
 H.EDITOR_RUNNING = False
 show("discard asset", h.call("discard", {"path": "Content/Props_tmp/T_Tmp.uasset"}))
@@ -102,7 +101,7 @@ print(json.dumps(st, ensure_ascii=False)[:800])
 
 print("=== S5 pop a stash on another branch")
 git("stash", "push", "-u", "-m", "rest")  # move the rest out of the way with plain git
-show("switch develop", h.call("switchBranch", {"name": "develop"}))
+git("switch", "-q", "develop")
 ok, st, _ = h.call("stashes")
 ids = [s["id"] for s in (st["stashes"] if isinstance(st, dict) else st)]
 print("ids", ids)

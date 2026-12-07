@@ -175,7 +175,7 @@ class Helper:
 
     def call(self, method, params=None, step=None, timeout=900):
         """Returns (ok, value_or_error, logs). Steps are set automatically for mutating calls."""
-        from_main = ["stage", "unstage", "discard", "commit", "push", "pull", "createBranch", "switchBranch", "stashPush", "stashPop", "stashDrop", "removeIndexLock", "prCheckout", "reorder", "squash", "reword", "dropCommits", "undoCommits", "restore", "resolveInterrupted", "pushUpTo", "checkoutCommit", "leaveDetached", "renameBranch", "deleteBranch", "restoreBranch", "getServerCommits"]
+        from_main = ["stage", "unstage", "discard", "commit", "push", "pull", "stashPush", "stashPop", "stashDrop", "removeIndexLock", "reorder", "squash", "reword", "dropCommits", "undoCommits", "restore", "resolveInterrupted", "pushUpTo", "checkoutCommit", "leaveDetached", "getServerCommits"]
         if step is None:
             step = method in from_main
         with self.lock:

@@ -53,7 +53,7 @@ print(json.dumps(st, ensure_ascii=False)[:800])
 
 print("=== S5 pop a stash on another branch")
 git("stash", "push", "-u", "-m", "rest")  # move the rest out of the way with plain git
-show("switch develop", h.call("switchBranch", {"name": "develop"}))
+git("switch", "-q", "develop")
 ok, st, _ = h.call("stashes")
 ids = [s["id"] for s in (st["stashes"] if isinstance(st, dict) else st)]
 print("ids", ids)

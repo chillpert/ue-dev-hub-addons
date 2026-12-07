@@ -60,7 +60,7 @@ if num:
     show("prCreate duplicate", h.call("prCreate", {"title": "dup", "body": "", "base": "develop", "draft": False}))
     show("prCreate into bogus base", h.call("prCreate", {"title": "dup", "body": "", "base": "nope", "draft": False}))
     git("switch", "-q", "develop")
-    show("prCheckout", h.call("prCheckout", {"number": num}))
+    git("fetch", "-q", "origin", pr["head"]); git("switch", "-q", pr["head"])  # was prCheckout; the hub switches branches now
     print(state())
     show("prMerge bogus method", h.call("prMerge", {"number": num, "method": "octopus"}))
 h.close()

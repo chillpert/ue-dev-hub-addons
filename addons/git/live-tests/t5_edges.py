@@ -40,14 +40,7 @@ r = show("drop with autostash conflict", h.call("dropCommits", {"hashes": [dropm
 print(state(), "file:", (ROOT / "Docs/new-in-drop.txt").read_text(encoding="utf-8") if (ROOT / "Docs/new-in-drop.txt").exists() else "<missing>")
 print(git("status").stdout[:600])
 
-print("=== E3 rename feat/x -> feat-x deletes restore points? (B2)")
-fresh("feat/pts")
-c("p1", {"Docs/p1.txt": "1\n"}); c("p2", {"Docs/p2.txt": "2\n"})
-h.call("reword", {"hash": out("rev-parse", "HEAD"), "summary": "p2 reworded"})
-n0 = len(h.call("restorePoints")[1]); refs0 = out("for-each-ref", "refs/ue-dev-hub/backups/feat-pts/")
-git("branch", "-D", "feat-pts")
-show("rename feat/pts -> feat-pts", h.call("renameBranch", {"name": "feat-pts"}))
-ok, pts, _ = h.call("restorePoints"); print("points before", n0, "after", len(pts) if ok else pts, "refs after:", out("for-each-ref", "refs/ue-dev-hub/backups/feat-pts/"))
+print("=== E3 restore points across a rename (B2) moved to the hub: it renames branches now")
 
 print("=== E4 feat/a and feat-a share restore points (B8)")
 fresh("feat/shared")

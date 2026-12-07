@@ -7,7 +7,7 @@ git("reset", "-q", "--hard"); git("clean", "-fdq"); git("switch", "-q", "develop
 for b in ["feat/get-test", "feat/evict"]:
     git("branch", "-D", b); git("push", "-q", "origin", "--delete", b)
 print("=== BUG-3")
-h.call("createBranch", {"name": "feat/get-test"})
+git("switch", "-q", "--no-track", "-c", "feat/get-test", "develop")
 def cm(f, msg):
     write(f, f"{msg} {time.time()}\n"); h.call("stage", {"paths": [f]}); assert h.call("commit", {"summary": msg, "body": "", "paths": [f]})[0]
 cm("Docs/get1.txt", "get one"); h.call("push")
@@ -22,7 +22,7 @@ print(out("log", "--oneline", "-4"), "| has theirs:", git("merge-base", "--is-an
 show("push", h.call("push")); print("server==local", out("ls-remote", "origin", "refs/heads/feat/get-test")[:40] == out("rev-parse", "HEAD"))
 git("clean", "-fdq")
 print("=== BUG-4")
-git("switch", "-q", "develop"); h.call("createBranch", {"name": "feat/evict"})
+git("switch", "-q", "--no-track", "-c", "feat/evict", "develop")
 for i in range(3): cm(f"Docs/evict{i}.txt", f"evict {i}")
 h.call("push")
 tm("switch", "-q", "-C", "develop", "origin/develop"); write("Docs/evict-dev.txt", f"{time.time()}\n", cwd=TM); tm("add", "-A"); tm("commit", "-qm", "Develop for evict"); tm("push", "-q", "origin", "develop")
