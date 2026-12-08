@@ -78,6 +78,7 @@ show("overview empty", he.call("overview"))
 show("history empty", he.call("history", {}))
 show("stage in empty", he.call("stage", {"paths": ["Empty.uproject"]}))
 show("unstage in empty", he.call("unstage", {"paths": ["Empty.uproject"]}))
+show("pull with no commits", he.call("pull", {"push": False}))
 git("symbolic-ref", "HEAD", "refs/heads/feat/first", cwd=E)  # commits on develop are refused; the hub makes branches now
 show("stage again", he.call("stage", {"paths": ["Empty.uproject"]}))
 show("commit first", he.call("commit", {"summary": "First", "body": "", "paths": ["Empty.uproject"]}))

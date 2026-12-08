@@ -44,7 +44,8 @@ def repo_busy(cwd=None):
 
 
 def branch_name(cwd=None):
-    return out("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd)
+    # Like the hub: symbolic-ref also names a branch with no commits yet; detached gives "HEAD"
+    return out("symbolic-ref", "--short", "-q", "HEAD", cwd=cwd) or out("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd)
 
 
 def backup_dir(branch):
@@ -66,6 +67,8 @@ def apply_update(push, log):
     br = branch_name()
     if br == "HEAD":
         raise HostError("You're not on a branch right now (detached HEAD), so the hub can't update.")
+    if git("rev-parse", "--verify", "-q", "HEAD").returncode != 0:
+        raise HostError(f"'{br}' has no commits yet, so there's nothing to update. Make the first commit, then update.")
     on_base = br == BASE
     if on_base:
         git("fetch", "origin", BASE)
@@ -192,11 +195,16 @@ class Helper:
                 if t == "log":
                     logs.append(m["text"])
                 elif t == "host":
+                    # Host calls work on this helper's project, like the hub's do
+                    global ROOT
+                    saved, ROOT = ROOT, self.root
                     try:
                         v = host(m["name"], m.get("params"), logs)
                         self.send({"type": "hostResult", "id": m["id"], "value": v, "error": None})
                     except HostError as e:
                         self.send({"type": "hostResult", "id": m["id"], "value": None, "error": str(e)})
+                    finally:
+                        ROOT = saved
                 elif t == "result" and m["id"] == cid:
                     return True, m.get("value"), logs
                 elif t == "error" and m["id"] == cid:
