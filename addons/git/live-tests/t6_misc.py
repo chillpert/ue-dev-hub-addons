@@ -57,8 +57,12 @@ print(state())
 git("reset", "-q", "--hard"); git("clean", "-fdq")
 
 print("=== X4 branch 'Develop' vs base 'develop' (B11)")
-git("switch", "-q", "develop"); git("branch", "-D", "Develop")
-r = git("branch", "Develop"); print("create Develop:", r.returncode, r.stderr.strip())
+if out("config", "--bool", "core.ignorecase") == "true":
+    # Develop and develop share one ref file here, so deleting Develop deletes develop
+    print("skipped: this file system ignores case, so Develop can't exist next to develop")
+else:
+    git("switch", "-q", "develop"); git("branch", "-D", "Develop")
+    r = git("branch", "Develop"); print("create Develop:", r.returncode, r.stderr.strip())
 
 print("=== X5 rename onto a teammate's existing server branch (B9) moved to the hub")
 

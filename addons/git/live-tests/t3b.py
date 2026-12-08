@@ -58,6 +58,7 @@ show("pull conflict", h.call("pull", {"push": False}))
 print(state(), "head unchanged:", out("rev-parse", "HEAD") == before)
 
 print("=== B6 pull with an LFS asset conflict")
+git("reset", "-q", "--hard", "HEAD~1")  # drop B5's Plan1 commit, or its conflict comes first again
 git("lfs", "pull", "-I", "Content/Blueprints/BP_Chest.uasset", cwd=TM)
 asset("Content/Blueprints/BP_Chest.uasset", 30, cwd=TM); git("add", "-A", cwd=TM); git("commit", "-q", "-m", "Develop edits BP_Chest", cwd=TM); git("push", "-q", "origin", "develop", cwd=TM)
 asset("Content/Blueprints/BP_Chest.uasset", 30); h.call("stage", {"paths": ["Content/Blueprints/BP_Chest.uasset"]})

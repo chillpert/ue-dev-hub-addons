@@ -76,11 +76,15 @@ print("head unchanged", out("rev-parse", "HEAD") == before, state())
 
 print("=== H6 reorder: conflicting order, then a harmless one")
 order = out("log", "--format=%H", "-5").splitlines()  # newest first
-conflicting = [order[0], order[3], order[2], order[1], order[4]]
-show("reorder conflicting", h.call("reorder", {"order": conflicting}))
+subj = dict(l.split("\t") for l in out("log", "--format=%H\t%s", "-5").splitlines())
+# E and C both edit line 1 of weather.md, so putting E before C can't apply
+iE = [i for i, x in enumerate(order) if subj[x].startswith("E:")][0]
+iC = [i for i, x in enumerate(order) if subj[x].startswith("C:")][0]
+before = out("rev-parse", "HEAD")
+conflicting = list(order); conflicting[iE], conflicting[iC] = conflicting[iC], conflicting[iE]
+show("reorder conflicting (E before C)", h.call("reorder", {"order": conflicting}))
 print("head unchanged", out("rev-parse", "HEAD") == before)
 show("reorder same", h.call("reorder", {"order": order}))
-subj = dict(l.split("\t") for l in out("log", "--format=%H\t%s", "-5").splitlines())
 print([subj[x] for x in order])
 # swap D (code) and the storm squash: they touch different files
 iD = [i for i, x in enumerate(order) if subj[x].startswith("D:")][0]

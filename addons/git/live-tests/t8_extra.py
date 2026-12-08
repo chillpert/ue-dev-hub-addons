@@ -12,7 +12,7 @@ print("=== D6b discard renamed+edited: both names back")
 fresh("feat/discard-rm")
 git("mv", "Source/UE59/HealthComponent.h", "Source/UE59/HealthComponent2.h"); write("Source/UE59/HealthComponent2.h", "edited\n")
 print(out("status", "--porcelain"))
-show("discard RM", h.call("discard", {"paths": ["Source/UE59/HealthComponent2.h"]}))
+show("discard RM", h.call("discard", {"path": "Source/UE59/HealthComponent2.h"}))
 print("status after:", repr(out("status", "--porcelain")), "new exists:", (ROOT / "Source/UE59/HealthComponent2.h").exists())
 
 print("=== B23 case-variant delete moved to the hub; feat/stale2 is still made for BUG-21")

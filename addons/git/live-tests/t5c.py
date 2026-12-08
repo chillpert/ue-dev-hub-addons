@@ -33,4 +33,5 @@ ok, ov, _ = h.call("overview"); print("overview ok:", ok, "interrupted:", ov.get
 show("resolveInterrupted goBack on other branch", h.call("resolveInterrupted", {"goBack": True}))
 print("note exists:", (d / "ue-dev-hub/step-running.json").exists(), state())
 git("switch", "-q", "feat/long-branch"); ok, ov, _ = h.call("overview"); print("back on long-branch interrupted:", ov.get("interrupted"), "head==server", out("rev-parse", "HEAD") == out("rev-parse", "origin/feat/long-branch"))
+show("cleanup goBack", h.call("resolveInterrupted", {"goBack": True}))  # leave no note for the next script
 h.close()
