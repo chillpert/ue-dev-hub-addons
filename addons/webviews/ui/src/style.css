@@ -70,3 +70,67 @@
   width: 26px;
   height: 26px;
 }
+
+/* The page's tabs, above its bar, once a link has opened a second one. */
+.web-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 6px 10px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--sunken);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex-shrink: 0;
+}
+.web-tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 200px;
+  min-width: 90px;
+  height: 30px;
+  margin-bottom: -1px;
+  padding: 0 4px 0 12px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.web-tab:hover {
+  background: var(--surface-3);
+}
+.web-tab.active {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.web-tab:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+.web-tab .ellipsis {
+  flex: 1;
+  min-width: 0;
+}
+.web-tab-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+}
+.web-tab-close:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}

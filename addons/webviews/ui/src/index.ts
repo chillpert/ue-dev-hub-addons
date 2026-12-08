@@ -81,9 +81,167 @@ function originOf(url: string): string | null {
   }
 }
 
+/// A page's tabs. The first is the page itself, whose key is the page id; links on its sites that
+/// ask for a new window (middle-click, Ctrl+click, target="_blank") add more. Tab keys have "__",
+/// which page ids never do. Tabs aren't kept when the hub closes.
+interface Tab {
+  key: string;
+  /// Where it started: the address its webview is opened with.
+  url: string;
+  title: string;
+  /// The tab it was opened from, so tabs opened from one tab line up after it.
+  opener: string | null;
+  stop: (() => void)[];
+}
+
+interface Tabs {
+  list: Tab[];
+  active: string;
+  next: number;
+}
+
+const tabs = new Map<string, Tabs>();
+
+/** The host of an address, or null when it isn't one. */
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/// The hosts a tab may go to without leaving the hub. Another tab can start on an allowed host,
+/// like the login server, so the page's own host is added for it.
+function allowFor(c: PageConfig, id: string, key: string): string[] {
+  const host = hostOf(c.url);
+  return key === id || !host || c.allow.includes(host) ? c.allow : [...c.allow, host];
+}
+
 /// The address without the parts that only make it long, for reading. Copying gives all of it.
 function shortAddress(url: string): string {
   return url.replace(/^https:\/\//, "").replace(/\/$/, "");
+}
+
+/// Listens for the tab's title and the links in it that ask for a new window.
+function watchTab(hub: Hub, id: string, c: PageConfig, tab: Tab) {
+  const web = hub.web;
+  const newWindow = web.onNewWindow?.(tab.key, (url) => openTab(hub, id, c, url, tab.key));
+  const title = web.onTitle?.(tab.key, (t) => {
+    if (t === tab.title) return;
+    tab.title = t;
+    hub.app.rerender();
+  });
+  for (const stop of [newWindow, title]) if (stop) tab.stop.push(stop);
+}
+
+/// The page's tabs, starting with the page itself.
+function tabsOf(hub: Hub, id: string, c: PageConfig): Tabs {
+  let t = tabs.get(id);
+  if (!t) {
+    const first: Tab = { key: id, url: c.url, title: "", opener: null, stop: [] };
+    t = { list: [first], active: id, next: 2 };
+    tabs.set(id, t);
+    watchTab(hub, id, c, first);
+  }
+  return t;
+}
+
+function activeTab(t: Tabs): Tab {
+  return t.list.find((x) => x.key === t.active) ?? t.list[0];
+}
+
+/// Opens `url` in a new tab next to the one it came from. It loads out of sight, like a
+/// middle-click in a browser, and shows when it's picked.
+function openTab(hub: Hub, id: string, c: PageConfig, url: string, from: string) {
+  const t = tabsOf(hub, id, c);
+  const tab: Tab = { key: `${id}__${t.next++}`, url, title: "", opener: from, stop: [] };
+  let at = t.list.findIndex((x) => x.key === from) + 1;
+  while (at > 0 && at < t.list.length && t.list[at].opener === from) at++;
+  t.list.splice(at > 0 ? at : t.list.length, 0, tab);
+  watchTab(hub, id, c, tab);
+  hub.web.preload(tab.key, url, { allow: allowFor(c, id, tab.key) }).catch((e) => hub.ui.toast(hub.ui.errorText(e), "error"));
+  hub.app.rerender();
+}
+
+function closeTab(hub: Hub, id: string, key: string) {
+  const t = tabs.get(id);
+  if (!t || t.list.length < 2) return;
+  const i = t.list.findIndex((x) => x.key === key);
+  if (i < 0) return;
+  const [tab] = t.list.splice(i, 1);
+  for (const stop of tab.stop) stop();
+  addresses.delete(key);
+  // Like a browser: the tab to its right shows, or the one to its left at the end.
+  if (t.active === key) t.active = (t.list[i] ?? t.list[i - 1]).key;
+  void hub.web.close(key);
+  hub.app.rerender();
+}
+
+/// Closes a page's other tabs and forgets them, e.g. when its address changes in the settings.
+function dropTabs(hub: Hub, id: string) {
+  const t = tabs.get(id);
+  if (!t) return;
+  for (const tab of t.list) {
+    for (const stop of tab.stop) stop();
+    addresses.delete(tab.key);
+    if (tab.key !== id) void hub.web.close(tab.key);
+  }
+  tabs.delete(id);
+}
+
+function tabStrip(hub: Hub, id: string, t: Tabs) {
+  const { h, icon } = hub.ui;
+  return h(
+    "div",
+    { class: "web-tabs", role: "tablist" },
+    t.list.map((tab) => {
+      const name = tab.title || shortAddress(addresses.get(tab.key) ?? tab.url);
+      const pick = () => {
+        if (t.active === tab.key) return;
+        t.active = tab.key;
+        hub.app.rerender();
+      };
+      return h(
+        "div",
+        {
+          class: `web-tab${tab.key === t.active ? " active" : ""}`,
+          role: "tab",
+          tabindex: 0,
+          "aria-selected": tab.key === t.active ? "true" : "false",
+          title: name,
+          onclick: pick,
+          onkeydown: (e: KeyboardEvent) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              pick();
+            }
+          },
+          // A middle-click closes it, like in a browser; without this it would start scrolling.
+          onmousedown: (e: MouseEvent) => e.button === 1 && e.preventDefault(),
+          onauxclick: (e: MouseEvent) => {
+            if (e.button !== 1) return;
+            e.preventDefault();
+            closeTab(hub, id, tab.key);
+          },
+        },
+        h("span", { class: "ellipsis" }, name),
+        h(
+          "button",
+          {
+            class: "web-tab-close",
+            title: "Close tab",
+            "aria-label": `Close ${name}`,
+            onclick: (e: Event) => {
+              e.stopPropagation();
+              closeTab(hub, id, tab.key);
+            },
+          },
+          icon("x", 12),
+        ),
+      );
+    }),
+  );
 }
 
 function pageFor(hub: Hub, id: string, c: PageConfig): AddonPage {
@@ -92,22 +250,26 @@ function pageFor(hub: Hub, id: string, c: PageConfig): AddonPage {
   const run = (p: Promise<unknown>) => p.catch((e) => hub.ui.toast(hub.ui.errorText(e), "error"));
   const btn = (ic: string, title: string, onclick: () => void) => h("button", { class: "icon-btn", title, "aria-label": title, onclick }, icon(ic, 16));
   return {
-    render: () =>
-      h(
+    render: () => {
+      const t = tabsOf(hub, id, c);
+      const tab = activeTab(t);
+      return h(
         "main",
         { class: "main web-page" },
+        t.list.length > 1 && tabStrip(hub, id, t),
         h(
           "div",
           { class: "web-bar" },
-          btn("web-back", "Back", () => run(web.back(id))),
-          btn("web-forward", "Forward", () => run(web.forward(id))),
-          btn("refresh", "Reload", () => run(web.reload(id))),
-          h("button", { class: "web-title", title: `Go to the start page (${c.url})`, onclick: () => run(web.home(id, c.url)) }, icon(c.icon, 15), h("span", { class: "ellipsis" }, c.label)),
-          addressField(hub, id, addresses.get(id) ?? c.url),
-          h("button", { class: "btn small", title: "Open this page in your browser", onclick: () => run(web.openInBrowser(id)) }, icon("external", 14), "Open in browser"),
+          btn("web-back", "Back", () => run(web.back(tab.key))),
+          btn("web-forward", "Forward", () => run(web.forward(tab.key))),
+          btn("refresh", "Reload", () => run(web.reload(tab.key))),
+          h("button", { class: "web-title", title: `Go to the start page (${c.url})`, onclick: () => run(web.home(tab.key, c.url)) }, icon(c.icon, 15), h("span", { class: "ellipsis" }, c.label)),
+          addressField(hub, id, addresses.get(tab.key) ?? tab.url),
+          h("button", { class: "btn small", title: "Open this page in your browser", onclick: () => run(web.openInBrowser(tab.key)) }, icon("external", 14), "Open in browser"),
         ),
-        web.slot(id, c.url, { allow: c.allow }),
-      ),
+        web.slot(tab.key, tab.url, { allow: allowFor(c, id, tab.key) }),
+      );
+    },
   };
 }
 
@@ -177,10 +339,11 @@ const activate: Activate = (hub) => {
       open: async (url) => {
         const [id, c] = pageForLink(url) ?? [];
         if (!id || !c) throw new Error("No page for this link.");
-        // Loads the page if it isn't yet, then takes it to the link.
-        await hub.web.preload(id, c.url, { allow: c.allow });
-        await hub.web.home(id, url);
-        addresses.set(id, url);
+        // Loads the page's tab if it isn't yet, then takes it to the link.
+        const tab = activeTab(tabsOf(hub, id, c));
+        await hub.web.preload(tab.key, tab.url, { allow: allowFor(c, id, tab.key) });
+        await hub.web.home(tab.key, url);
+        addresses.set(tab.key, url);
         hub.app.go(id);
       },
     });
@@ -192,7 +355,10 @@ const activate: Activate = (hub) => {
     const { pages: found, problems } = readPages(hub.app.settings<Settings>());
     for (const [id, old] of configs) {
       const now = found.get(id);
-      if (!now || now.url !== old.url || now.allow.join(" ") !== old.allow.join(" ")) void hub.web.close(id);
+      if (!now || now.url !== old.url || now.allow.join(" ") !== old.allow.join(" ")) {
+        dropTabs(hub, id);
+        void hub.web.close(id);
+      }
     }
     configs.clear();
     for (const id of Object.keys(pages)) delete pages[id];
@@ -210,10 +376,12 @@ const activate: Activate = (hub) => {
   // The address of the page that shows, so the bar follows clicks inside it.
   window.setInterval(async () => {
     const id = hub.app.activePage();
-    if (!id || !configs.has(id) || !hub.web || document.visibilityState !== "visible") return;
-    const url = await hub.web.url(id).catch(() => null);
-    if (url && url !== addresses.get(id)) {
-      addresses.set(id, url);
+    const c = id ? configs.get(id) : undefined;
+    if (!id || !c || !hub.web || document.visibilityState !== "visible") return;
+    const key = activeTab(tabsOf(hub, id, c)).key;
+    const url = await hub.web.url(key).catch(() => null);
+    if (url && url !== addresses.get(key)) {
+      addresses.set(key, url);
       // Not while the person is reading or selecting the address.
       if (document.activeElement?.getAttribute("aria-label") !== `Address of ${id}`) hub.app.rerender();
     }
@@ -233,7 +401,8 @@ const activate: Activate = (hub) => {
     if (++quietTicks < 2) return;
     // Pages that are already loaded stay as they are, so this only fills in missing ones,
     // like after signing out.
-    for (const [id, c] of configs) void hub.web.preload(id, c.url, { allow: c.allow }).catch(() => {});
+    // A page whose own tab was closed, leaving others, doesn't come back.
+    for (const [id, c] of configs) if (tabs.get(id)?.list.some((t) => t.key === id) ?? true) void hub.web.preload(id, c.url, { allow: c.allow }).catch(() => {});
   };
   const timer = window.setInterval(tick, 3000);
 
@@ -243,7 +412,11 @@ const activate: Activate = (hub) => {
   return {
     pages,
     projectChanged: load,
-    deactivate: () => window.clearInterval(timer),
+    deactivate: () => {
+      window.clearInterval(timer);
+      // The hub closes the pages and stops their listeners.
+      tabs.clear();
+    },
     settings: {
       render: (redraw: () => void) =>
         hub.ui.h(
