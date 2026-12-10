@@ -37,7 +37,8 @@ async function fakePush() {
     logLine(`Uploading LFS objects: ${i * 25}% (${i}/4), ${i * 12} MB | 9.6 MB/s`);
     await wait(500);
     if (i === 2 && location.search.includes("pushfail")) {
-      throw new Error("Couldn't push. Check your connection and try again.\n\nfatal: unable to access 'https://github.com/team/project.git/': Could not resolve host: github.com");
+      // As the helper words it: the cause in plain words, Git's own text behind U+001F.
+      throw new Error("Couldn't push.\n\nCan't reach the server. Check your internet connection, then try again.\u001f> git push --progress origin HEAD:refs/heads/feat/bp-migration\nfatal: unable to access 'https://github.com/team/project.git/': Could not resolve host: github.com");
     }
   }
   for (const [what, n] of [["Counting objects", 9], ["Compressing objects", 6], ["Writing objects", 9]] as const) {
@@ -166,6 +167,11 @@ async function call(method: string, p: any): Promise<any> {
       return { commits, unpushed: ownHistory.slice(0, 6).map((c) => c.full), more: (p.skip ?? 0) + commits.length < ownHistory.length, own: ownHistory.map((c) => c.full), landed: [] };
     }
     case "reorder":
+      // Git replays the commits one by one and says how far it is.
+      for (let i = 1; i <= 6; i++) {
+        logLine(`Rebasing (${i}/6)`);
+        await wait(450);
+      }
       (window as unknown as { lastReorder: string[] }).lastReorder = p.order;
       ownHistory = p.order.map((h: string) => ownHistory.find((c) => c.full === h)!);
       return "restore-1";

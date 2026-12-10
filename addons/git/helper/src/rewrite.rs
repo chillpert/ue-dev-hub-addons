@@ -16,7 +16,7 @@
 //!   stash first, so nothing is ever thrown away.
 
 use crate::gitui::{
-    check_hash, current_branch, ensure_editor_closed, ensure_idle, git_dir, is_base, read, read_ok, read_raw, ref_exists, remote_ref, run, run_ok,
+    check_hash, current_branch, ensure_editor_closed, ensure_idle, git_dir, is_base, read, read_ok, read_raw, ref_exists, remote_ref, run, run_ok, run_shown,
 };
 use crate::hub::{Log, Project, git};
 use serde::{Deserialize, Serialize};
@@ -582,7 +582,7 @@ fn replay(log: &Log, project: &Project, own: &Own, todo: &str, same_files: bool)
     std::fs::write(&todo_path, todo).map_err(|e| format!("Couldn't prepare the step: {e}"))?;
     let quoted = sh_quote(&todo_path);
     let editor = format!("sequence.editor=cp {quoted}");
-    let result = run(
+    let result = run_shown(
         log,
         project,
         &[
@@ -611,7 +611,7 @@ fn replay(log: &Log, project: &Project, own: &Own, todo: &str, same_files: bool)
             let _ = run(log, project, &["rebase", "--abort"]);
         }
         let detail = result.map(|o| o.message()).unwrap_or_else(|e| e);
-        return Err(format!("Git couldn't do this without mixing up changes: some of these commits change the same lines. Nothing changed.\n\n{detail}"));
+        return Err(ue_dev_hub_addon::cmd::with_details("Git couldn't do this without mixing up changes: some of these commits change the same lines. Nothing changed.", &detail));
     }
     // Git reports success even when your uncommitted changes didn't fit back on top: it leaves
     // a conflict and keeps them in a stash called "autostash".

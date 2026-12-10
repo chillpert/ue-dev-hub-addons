@@ -29,9 +29,14 @@ pub(crate) fn run(log: &Log, project: &Project, args: &[&str]) -> Result<proc::O
     git::git(log, project, &all)
 }
 
+/// `args` as `run` passes them to Git, for an error's details.
+fn all_args<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    GLOBAL_ARGS.iter().copied().chain(args.iter().copied()).collect()
+}
+
 pub(crate) fn run_ok(log: &Log, project: &Project, args: &[&str], error: &str) -> Result<proc::Output, String> {
     let out = run(log, project, args)?;
-    if out.ok { Ok(out) } else { Err(format!("{error}\n\n{}", out.message())) }
+    if out.ok { Ok(out) } else { Err(git::failure(error, &all_args(args), &out)) }
 }
 
 fn quiet() -> Log {
@@ -53,7 +58,7 @@ pub(crate) fn read_raw(project: &Project, args: &[&str], error: &str) -> Result<
     let mut all = GLOBAL_ARGS.to_vec();
     all.extend_from_slice(args);
     let out = git::git_raw(project, &all)?;
-    if out.ok { Ok(out.stdout) } else { Err(format!("{error}\n\n{}", out.message())) }
+    if out.ok { Ok(out.stdout) } else { Err(git::failure(error, &all, &out)) }
 }
 
 /// The other worktree of this repository that has `branch` checked out, if one does. Git keeps a
@@ -76,6 +81,16 @@ pub(crate) fn worktree_with(project: &Project, branch: &str) -> Option<PathBuf> 
     None
 }
 
+/// Like `run`, but its output reaches the page while it runs, so a step that replays commits can
+/// show how far it is (Git prints "Rebasing (3/7)").
+pub(crate) fn run_shown(log: &Log, project: &Project, args: &[&str]) -> Result<proc::Output, String> {
+    log.info(format!("> git {}", args.join(" ")));
+    let mut cmd = proc::command("git");
+    cmd.args(GLOBAL_ARGS).args(args).current_dir(&project.root);
+    let (ok, lines) = proc::stream(log, cmd, None, |_| true)?;
+    Ok(proc::Output { ok, stdout: String::new(), stderr: lines.join("\n").trim().to_string() })
+}
+
 /// Runs a long Git transfer, like a push with big art files, showing its progress in the log.
 /// It's only stopped when it shows no progress for `TRANSFER_IDLE`, never for taking long.
 fn run_streamed(log: &Log, project: &Project, args: &[&str], error: &str) -> Result<(), String> {
@@ -83,13 +98,14 @@ fn run_streamed(log: &Log, project: &Project, args: &[&str], error: &str) -> Res
     let mut cmd = proc::command("git");
     // Git LFS only reports upload progress to a terminal unless asked to.
     cmd.args(GLOBAL_ARGS).args(args).current_dir(&project.root).env("GIT_LFS_FORCE_PROGRESS", "1");
-    let (ok, lines) = proc::stream(log, cmd, Some(TRANSFER_IDLE), |_| true).map_err(|e| format!("{error}\n\n{e}"))?;
+    let (ok, lines) = proc::stream(log, cmd, Some(TRANSFER_IDLE), |_| true).map_err(|e| ue_dev_hub_addon::cmd::with_details(error, &e))?;
     if ok {
         return Ok(());
     }
     let mut tail: Vec<&str> = lines.iter().rev().filter(|l| !l.trim().is_empty()).take(8).map(String::as_str).collect();
     tail.reverse();
-    Err(format!("{error}\n\n{}", tail.join("\n")))
+    let out = proc::Output { ok: false, stdout: String::new(), stderr: tail.join("\n") };
+    Err(git::failure(error, args, &out))
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -795,13 +811,13 @@ pub fn discard_with(log: &Log, project: &Project, path: &str, keep: impl Fn(&Pat
             restored &= std::fs::copy(&index_copy, &index).is_ok();
         }
         if !restored {
-            return Err(format!("{e}\n\nThe hub couldn't put everything back. Your version is kept in {}.", aside.display()));
+            return Err(ue_dev_hub_addon::cmd::add_to_message(&e, &format!("\n\nThe hub couldn't put everything back. Your version is kept in {}.", aside.display())));
         }
         let _ = std::fs::remove_dir_all(&aside);
-        return Err(format!("{e}\n\nYour version of the file was put back."));
+        return Err(ue_dev_hub_addon::cmd::add_to_message(&e, "\n\nYour version of the file was put back."));
     }
     for (_, copy) in &copies {
-        keep(copy).map_err(|e| format!("{e}\n\nYour version is kept in {}.", aside.display()))?;
+        keep(copy).map_err(|e| ue_dev_hub_addon::cmd::add_to_message(&e, &format!("\n\nYour version is kept in {}.", aside.display())))?;
     }
     let _ = std::fs::remove_dir_all(&aside);
     Ok(())

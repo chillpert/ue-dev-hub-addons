@@ -159,7 +159,95 @@ pub mod git {
 
     pub fn git_ok(log: &Log, project: &Project, args: &[&str], error: &str) -> Result<proc::Output, String> {
         let out = git(log, project, args)?;
-        if out.ok { Ok(out) } else { Err(format!("{error}\n\n{}", out.message())) }
+        if out.ok { Ok(out) } else { Err(failure(error, args, &out)) }
+    }
+
+    /// A failed Git command as the person sees it: `error`, then the cause in plain words when
+    /// Git's output shows one. Git's own text stays behind the details (`proc::DETAILS`).
+    pub fn failure(error: &str, args: &[&str], out: &proc::Output) -> String {
+        let raw = out.message();
+        let message = match (error.is_empty(), cause(&raw)) {
+            (false, Some(c)) => format!("{error}\n\n{c}"),
+            (false, None) => error.to_string(),
+            (true, Some(c)) => c,
+            (true, None) => "Git stopped with an error.".to_string(),
+        };
+        ue_dev_hub_addon::cmd::with_details(message, &format!("> git {}\n{raw}", args.join(" ")))
+    }
+
+    /// Why Git failed, in plain words, for the failures people run into; otherwise the last line
+    /// Git marked as fatal or as an error. None when Git said neither.
+    pub fn cause(raw: &str) -> Option<String> {
+        let lower = raw.to_lowercase();
+        let has = |s: &str| lower.contains(s);
+        let plain = |s: &str| Some(s.to_string());
+        if has("would be overwritten by") {
+            let names: Vec<&str> = raw
+                .lines()
+                .filter(|l| l.starts_with('\t'))
+                .map(|l| l.trim().rsplit(['/', '\\']).next().unwrap_or(""))
+                .filter(|n| !n.is_empty())
+                .collect();
+            return Some(match names.len() {
+                0 => "Files you changed would be overwritten. Commit or stash them first.".to_string(),
+                1..=3 => format!("Files you changed would be overwritten: {}. Commit or stash them first.", names.join(", ")),
+                n => format!("{n} files you changed would be overwritten, like {} and {}. Commit or stash them first.", names[0], names[1]),
+            });
+        }
+        if has("index.lock") {
+            return plain("Another Git program is busy in this project. Wait for it to finish, then try again.");
+        }
+        if has("unable to push locked files") || has("cannot update locked files") {
+            return plain("Some of these files are locked by someone else, so they can't be pushed yet.");
+        }
+        if has("[rejected]") || has("updates were rejected") || has("non-fast-forward") {
+            return plain("The server has commits you don't have yet. Update first, then try again.");
+        }
+        if has("could not resolve host")
+            || has("could not resolve proxy")
+            || has("failed to connect")
+            || has("connection timed out")
+            || has("connection refused")
+            || has("network is unreachable")
+        {
+            return plain("Can't reach the server. Check your internet connection, then try again.");
+        }
+        if has("authentication failed")
+            || has("could not read username")
+            || has("permission denied (publickey)")
+            || has("returned error: 401")
+            || has("returned error: 403")
+        {
+            return plain("The server didn't accept your sign-in. Sign in again, then try again.");
+        }
+        if has("no space left on device") {
+            return plain("The disk is full. Free some space, then try again.");
+        }
+        if has("filename too long") {
+            return plain("A file path is too long for Windows. Turn on long paths for Git (core.longpaths), then try again.");
+        }
+        if has("unable to unlink") || has("permission denied") || has("access is denied") || has("device or resource busy") {
+            return plain("A file is open in another program, so Git can't change it. Close Unreal Editor and anything else using the project, then try again.");
+        }
+        if has("pre-receive hook declined") {
+            return plain("The server's rules turned this push down.");
+        }
+        if has("conflict") && (has("could not apply") || has("merge conflict")) {
+            return plain("Your changes and the other ones change the same lines.");
+        }
+        if has("does not appear to be a git repository") || has("no such remote") {
+            return plain("This project has no server set up.");
+        }
+        raw.lines()
+            .rev()
+            .filter_map(|l| l.trim().strip_prefix("fatal: ").or_else(|| l.trim().strip_prefix("error: ")))
+            .find(|l| !l.is_empty() && !l.starts_with("failed to push some refs"))
+            .map(|l| {
+                let mut c = l.chars();
+                let first = c.next().map(|f| f.to_uppercase().collect::<String>()).unwrap_or_default();
+                let line = format!("{first}{}", c.as_str());
+                if line.ends_with(['.', '!', '?']) { line } else { format!("{line}.") }
+            })
     }
 
     /// What an update brings in, as the hub defines it (see its git.rs).

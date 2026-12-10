@@ -69,7 +69,8 @@ const g = {
   working: null as string | null,
   /// Output of this page's last step (push, commit, ...), from hubs that send it.
   log: [] as string[],
-  logOpen: false,
+  /// The last step's error, with its details, until the next step starts.
+  failed: null as string | null,
   /// The overview shown is the one saved last time, not read yet.
   stale: false,
   /// Changes with every project, so answers for a previous project are dropped.
@@ -490,14 +491,14 @@ export function listenToLog() {
 
 /// What each of this page's steps is called while it runs, and what to know meanwhile.
 const STEP_TEXT: Record<string, [string, string?]> = {
-  reorder: ["Moving commits", "Git replays your commits in the new order."],
+  reorder: ["Moving commits"],
   checkout: ["Checking out the commit", "Files on disk change to how they were then."],
   rename: ["Renaming the branch"],
   "delete-branch": ["Deleting the branch", "A backup stays on this computer."],
   "restore-branch": ["Bringing the branch back"],
-  squash: ["Squashing commits", "Git replays your commits with these ones combined."],
-  reword: ["Editing the message", "Git replays the commits after it with new hashes."],
-  drop: ["Removing commits", "Git replays your commits without these ones."],
+  squash: ["Squashing commits"],
+  reword: ["Editing the message"],
+  drop: ["Removing commits"],
   undo: ["Undoing commits"],
   restore: ["Going back", "Your branch goes back to the restore point."],
   discard: ["Discarding changes"],
@@ -517,11 +518,24 @@ const STEP_TEXT: Record<string, [string, string?]> = {
 /// The overlay of the running step, shown with `hub.app.cover`. Its look is inline, so it never
 /// shows half-styled. The same one stays for the whole step: repaints only change its text, so
 /// it doesn't flash.
-let overlay: { el: HTMLElement; spinner: HTMLElement; bar: HTMLElement; fill: HTMLElement; title: HTMLElement; note: HTMLElement; line: HTMLElement } | null = null;
+let overlay: { el: HTMLElement; spinner: HTMLElement; bar: HTMLElement; fill: HTMLElement; title: HTMLElement; note: HTMLElement } | null = null;
 
-/// Steps that send to or get from the server. Their overlay shows only a progress bar, never
-/// Git's commands or output: those stay in "Output of the last step", and errors in the toast.
+/// Steps that send to or get from the server. Their overlay shows a progress bar that moves with
+/// Git's own progress. No step shows Git's commands or output; a failed one says why in the toast.
 const TRANSFERS = new Set(["push", "pull"]);
+
+/// Steps that replay the branch's commits one by one. Their overlay shows a bar that moves with
+/// each commit Git replays.
+const REPLAYS = new Set(["reorder", "squash", "reword", "drop"]);
+
+/// How far a replay is, 0 to 1, by Git's "Rebasing (3/7)", or null before the first commit.
+function replayProgress(lines: string[]): number | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /Rebasing \((\d+)\/(\d+)\)/.exec(lines[i]);
+    if (m && Number(m[2]) > 0) return Math.min(Number(m[1]) / Number(m[2]), 1);
+  }
+  return null;
+}
 
 /// How far a push is by Git's own progress lines, 0 to 1, or null before the first one. Git LFS
 /// uploads the big files first; then Git counts, compresses and writes the commits.
@@ -566,7 +580,6 @@ function workingOverlay(): null {
   if (!overlay) {
     const title = h("strong", { style: "font-size:15px;margin-top:6px" });
     const note = h("p", { class: "muted small", style: "margin:0" });
-    const line = h("p", { class: "muted small mono", style: "margin:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" });
     const spinner = h("span", { class: "spinner", style: "width:34px;height:34px;border-width:3px" });
     // The hub's progress bar; it slides while Git hasn't said how far it is.
     const fill = h("div", { style: "height:100%;background:var(--accent-line,#4c8dff);border-radius:999px;transition:width 0.2s" });
@@ -585,47 +598,54 @@ function workingOverlay(): null {
         bar,
         title,
         note,
-        line,
         h("p", { class: "small", style: "margin:6px 0 0;color:var(--faint,#8b94a5)" }, "Please wait. Don't close the hub until this is done."),
       ),
     );
     // The hub puts it back on each repaint, which would start the fade-in over.
     el.addEventListener("animationend", () => el.classList.add("shown"), { once: true });
-    overlay = { el, spinner, bar, fill, title, note, line };
+    overlay = { el, spinner, bar, fill, title, note };
     hub().app.cover(el);
   }
   const [title, note] = STEP_TEXT[g.working!] ?? ["Working"];
   const transfer = TRANSFERS.has(g.working!);
-  overlay.spinner.style.display = transfer ? "none" : "";
-  overlay.bar.style.display = transfer ? "" : "none";
-  if (transfer) {
-    const done = transferProgress(g.log);
+  const counted = transfer || REPLAYS.has(g.working!);
+  overlay.spinner.style.display = counted ? "none" : "";
+  overlay.bar.style.display = counted ? "" : "none";
+  if (counted) {
+    const done = transfer ? transferProgress(g.log) : replayProgress(g.log);
     const pct = done === null ? null : Math.round(done * 100);
     overlay.bar.classList.toggle("indeterminate", pct === null);
     overlay.fill.style.width = pct === null ? "" : `${pct}%`;
     if (pct === null) overlay.bar.removeAttribute("aria-valuenow");
     else overlay.bar.setAttribute("aria-valuenow", String(pct));
   }
-  const last = transfer ? "" : (g.log[g.log.length - 1] ?? "");
   overlay.el.setAttribute("aria-label", title);
   overlay.title.textContent = `${title}...`;
   overlay.note.textContent = note ?? "";
   overlay.note.hidden = !note;
-  overlay.line.textContent = last;
-  overlay.line.title = last;
-  overlay.line.hidden = !last;
   return null;
 }
 
+/// After a step that failed: why, and its details to copy, until the next step. Nothing after one
+/// that worked: the toast already said so.
 function stepOutput() {
-  if (!g.log.length) return null;
-  if (g.working && TRANSFERS.has(g.working)) return null;
-  if (g.working) return h("p", { class: "muted small mono ellipsis step-line", title: g.log[g.log.length - 1] }, g.log[g.log.length - 1]);
+  if (!g.failed || g.working) return null;
+  const at = g.failed.indexOf("\u001f");
+  const message = (at < 0 ? g.failed : g.failed.slice(0, at)).replace(/\n\n+/g, " ");
+  const details = at < 0 ? "" : g.failed.slice(at + 1);
+  const copy = (e: Event) => {
+    const b = e.currentTarget as HTMLButtonElement;
+    navigator.clipboard.writeText(`${message}\n\n${details}`).then(
+      () => (b.textContent = "Copied"),
+      () => (b.textContent = "Couldn't copy"),
+    );
+  };
   return h(
-    "details",
-    { class: "step-output", open: g.logOpen, ontoggle: (e: Event) => (g.logOpen = (e.currentTarget as HTMLDetailsElement).open) },
-    h("summary", { class: "muted small" }, "Output of the last step"),
-    h("pre", { class: "small mono", "data-keep-scroll": "git-output" }, g.log.join(String.fromCharCode(10))),
+    "div",
+    { class: "banner error step-failed" },
+    h("div", { class: "grow" }, h("strong", {}, "The last step didn't work. "), h("span", { class: "pre" }, message)),
+    details && h("button", { class: "btn small", title: "Copies what Git printed, for a bug report or someone who can help", onclick: copy }, "Copy details"),
+    h("button", { class: "icon-btn", title: "Close", "aria-label": "Close", onclick: () => ((g.failed = null), rerender()) }, icon("x", 14)),
   );
 }
 
@@ -649,13 +669,15 @@ async function run<T>(what: string, f: () => Promise<T>): Promise<T | undefined>
   }
   g.working = what;
   g.log = [];
+  g.failed = null;
   rerender();
   try {
     // Ticks still being saved go first, so a step never sees half of them.
     await stageQueue;
     return await f();
   } catch (e) {
-    toast(errorText(e), "error");
+    g.failed = errorText(e);
+    toast(g.failed, "error");
     return undefined;
   } finally {
     g.working = null;

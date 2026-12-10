@@ -385,19 +385,9 @@
   color: var(--faint);
   font-style: italic;
 }
-.step-line {
-  margin: 0;
-  max-width: 100%;
-}
-.step-output pre {
-  max-height: 220px;
-  overflow: auto;
-  margin: 6px 0 0;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-2);
-  white-space: pre-wrap;
+.step-failed {
+  align-items: center;
+  gap: 10px;
 }
 
 /* ---------- Pull requests ---------- */
