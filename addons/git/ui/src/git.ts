@@ -517,7 +517,34 @@ const STEP_TEXT: Record<string, [string, string?]> = {
 /// The overlay of the running step, shown with `hub.app.cover`. Its look is inline, so it never
 /// shows half-styled. The same one stays for the whole step: repaints only change its text, so
 /// it doesn't flash.
-let overlay: { el: HTMLElement; title: HTMLElement; note: HTMLElement; line: HTMLElement } | null = null;
+let overlay: { el: HTMLElement; spinner: HTMLElement; bar: HTMLElement; fill: HTMLElement; title: HTMLElement; note: HTMLElement; line: HTMLElement } | null = null;
+
+/// Steps that send to or get from the server. Their overlay shows only a progress bar, never
+/// Git's commands or output: those stay in "Output of the last step", and errors in the toast.
+const TRANSFERS = new Set(["push", "pull"]);
+
+/// How far a push is by Git's own progress lines, 0 to 1, or null before the first one. Git LFS
+/// uploads the big files first; then Git counts, compresses and writes the commits.
+function transferProgress(lines: string[]): number | null {
+  let big = false;
+  let best: number | null = null;
+  for (const line of lines) {
+    const m = /^(Uploading LFS objects|Counting objects|Compressing objects|Writing objects):\s+(\d{1,3})%/.exec(line.trim());
+    if (!m) continue;
+    const pct = Math.min(Number(m[2]), 100) / 100;
+    let at: number;
+    if (m[1] === "Uploading LFS objects") {
+      big = true;
+      at = pct * 0.8;
+    } else {
+      const [from, to] = m[1] === "Counting objects" ? [0, 0.1] : m[1] === "Compressing objects" ? [0.1, 0.2] : [0.2, 1];
+      const start = big ? 0.8 : 0;
+      at = start + (1 - start) * (from + (to - from) * pct);
+    }
+    best = Math.max(best ?? 0, at);
+  }
+  return best;
+}
 
 function removeOverlay() {
   if (!overlay) return;
@@ -540,13 +567,22 @@ function workingOverlay(): null {
     const title = h("strong", { style: "font-size:15px;margin-top:6px" });
     const note = h("p", { class: "muted small", style: "margin:0" });
     const line = h("p", { class: "muted small mono", style: "margin:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" });
+    const spinner = h("span", { class: "spinner", style: "width:34px;height:34px;border-width:3px" });
+    // The hub's progress bar; it slides while Git hasn't said how far it is.
+    const fill = h("div", { style: "height:100%;background:var(--accent-line,#4c8dff);border-radius:999px;transition:width 0.2s" });
+    const bar = h(
+      "div",
+      { class: "progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", style: "width:260px;max-width:100%;height:6px;margin:10px 0 4px;background:#232a38;border-radius:999px;overflow:hidden" },
+      fill,
+    );
     const el = h(
       "div",
       { class: "git-busy", role: "alertdialog", "aria-busy": "true", style: OVERLAY_STYLE },
       h(
         "div",
         { style: CARD_STYLE },
-        h("span", { class: "spinner", style: "width:34px;height:34px;border-width:3px" }),
+        spinner,
+        bar,
         title,
         note,
         line,
@@ -555,11 +591,22 @@ function workingOverlay(): null {
     );
     // The hub puts it back on each repaint, which would start the fade-in over.
     el.addEventListener("animationend", () => el.classList.add("shown"), { once: true });
-    overlay = { el, title, note, line };
+    overlay = { el, spinner, bar, fill, title, note, line };
     hub().app.cover(el);
   }
   const [title, note] = STEP_TEXT[g.working!] ?? ["Working"];
-  const last = g.log[g.log.length - 1] ?? "";
+  const transfer = TRANSFERS.has(g.working!);
+  overlay.spinner.style.display = transfer ? "none" : "";
+  overlay.bar.style.display = transfer ? "" : "none";
+  if (transfer) {
+    const done = transferProgress(g.log);
+    const pct = done === null ? null : Math.round(done * 100);
+    overlay.bar.classList.toggle("indeterminate", pct === null);
+    overlay.fill.style.width = pct === null ? "" : `${pct}%`;
+    if (pct === null) overlay.bar.removeAttribute("aria-valuenow");
+    else overlay.bar.setAttribute("aria-valuenow", String(pct));
+  }
+  const last = transfer ? "" : (g.log[g.log.length - 1] ?? "");
   overlay.el.setAttribute("aria-label", title);
   overlay.title.textContent = `${title}...`;
   overlay.note.textContent = note ?? "";
@@ -572,6 +619,7 @@ function workingOverlay(): null {
 
 function stepOutput() {
   if (!g.log.length) return null;
+  if (g.working && TRANSFERS.has(g.working)) return null;
   if (g.working) return h("p", { class: "muted small mono ellipsis step-line", title: g.log[g.log.length - 1] }, g.log[g.log.length - 1]);
   return h(
     "details",

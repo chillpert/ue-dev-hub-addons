@@ -20,7 +20,36 @@ const S = {
   files: fixture.files as string[],
   admin: false,
   nextId: 9_000_000,
+  /// Commits not pushed yet, so Push has something to do.
+  ahead: 3,
 };
+
+// What the helper's steps log, as the hub passes it on through `hub.onLog`.
+const logListeners = new Set<(level: string, text: string) => void>();
+const logLine = (text: string) => logListeners.forEach((f) => f("info", text));
+
+/// A push with big files: Git LFS's upload, then Git's own progress. `?pushfail` makes it fail
+/// halfway, like a dropped connection.
+async function fakePush() {
+  logLine("> git push --progress origin HEAD:refs/heads/feat/bp-migration");
+  await wait(700);
+  for (let i = 0; i <= 4; i++) {
+    logLine(`Uploading LFS objects: ${i * 25}% (${i}/4), ${i * 12} MB | 9.6 MB/s`);
+    await wait(500);
+    if (i === 2 && location.search.includes("pushfail")) {
+      throw new Error("Couldn't push. Check your connection and try again.\n\nfatal: unable to access 'https://github.com/team/project.git/': Could not resolve host: github.com");
+    }
+  }
+  for (const [what, n] of [["Counting objects", 9], ["Compressing objects", 6], ["Writing objects", 9]] as const) {
+    for (let i = 0; i <= n; i += 3) {
+      logLine(`${what}: ${Math.round((i / n) * 100)}% (${i}/${n})`);
+      await wait(250);
+    }
+  }
+  logLine("To https://github.com/team/project.git");
+  S.ahead = 0;
+  return { commits: 3, published: false };
+}
 
 // Some changed files: two of yours, one someone else holds, two nobody locked, and code.
 const mine = S.locks.filter((l) => l.owner === ME);
@@ -52,7 +81,7 @@ function overview() {
     onBase: false,
     branches: ["develop", "feat/bp-migration"],
     onServer: true,
-    ahead: 0,
+    ahead: S.ahead,
     incoming: 0,
     files: changed,
     repoBusy: null,
@@ -112,6 +141,8 @@ async function call(method: string, p: any): Promise<any> {
       return Object.fromEntries((p.logins as string[]).map((l) => [l, (fixture as { avatars?: Record<string, string | null> }).avatars?.[l] ?? null]));
     case "lockContext":
       return { me: ME, admin: S.admin };
+    case "push":
+      return fakePush();
     case "lock":
       return lock(p.paths);
     case "unlock":
@@ -154,13 +185,17 @@ async function call(method: string, p: any): Promise<any> {
 // ---------- The stand-in hub ----------
 
 let frame = 0;
+let cover: HTMLElement | null = null;
 let screen: { render: () => HTMLElement; enter?: () => void } | null = null;
 
 const hubObj = {
   version: 1,
   id: "git",
   call: <T>(method: string, params: Record<string, unknown> = {}) => call(method, params) as Promise<T>,
-  onLog: () => () => {},
+  onLog: (f: (level: string, text: string) => void) => {
+    logListeners.add(f);
+    return () => logListeners.delete(f);
+  },
   ui: { h, icon, registerIcon, toast, modal, dialogOpen: () => document.querySelector(".backdrop") !== null, confirmDialog, errorText, plural, contextMenu },
   storage: {
     get: <T>(key: string): T | null => {
@@ -189,6 +224,12 @@ const hubObj = {
     },
     project: () => ({ root: "C:/Users/you/Repos/Marmortal", name: "Marmortal", displayName: "Marmortal", branch: "feat/bp-migration", baseBranch: "develop" }),
     setBranch: () => {},
+    // Like the hub: the cover lies over the page while a step runs.
+    cover: (el: HTMLElement | null) => {
+      if (el) el.classList.add("page-cover");
+      // Set while the page draws, so this drawing already shows it.
+      cover = el;
+    },
     activePage: () => "git",
     go: () => {},
     settings: <T>() => ({ branch_prefixes: ["feat", "fix", "chore", "wip", "junk"] }) as T,
@@ -241,7 +282,7 @@ function render() {
     console.error(e);
     page = h("main", { class: "main" }, h("pre", {}, errorText(e)));
   }
-  document.getElementById("app")!.replaceChildren(h("div", { class: "shell" }, demoBar(), page));
+  document.getElementById("app")!.replaceChildren(h("div", { class: "shell" }, demoBar(), h("div", { style: "position:relative;flex:1;min-width:0;display:flex" }, page, cover)));
   for (const [k, top] of lists) {
     const el = document.querySelector<HTMLElement>(`[data-keep-scroll="${CSS.escape(k)}"]`);
     if (el) el.scrollTop = top;
