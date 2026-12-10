@@ -28,9 +28,15 @@ const activate: Activate = (hub) => {
   /** The dialog that's open, so it isn't opened twice. */
   let open = false;
 
-  const root = () => hub.app.project()?.root ?? "";
+  /** The project's main folder, so the outcome follows the person into every folder of it. Older hubs only know the root. */
+  const root = () => {
+    const p = hub.app.project();
+    return p?.folder?.mainRoot ?? p?.root ?? "";
+  };
   const storeKey = () => `finished:${root()}`;
-  const finishedHere = () => hub.storage.get<string>(storeKey()) !== null;
+  /** The outcome, including one saved under this folder's own root before outcomes were kept per project. */
+  const saved = () => hub.storage.get<string>(storeKey()) ?? hub.storage.get<string>(`finished:${hub.app.project()?.root ?? ""}`);
+  const finishedHere = () => saved() !== null;
   const flow = (): Flow => readFlow(hub.app.settings());
 
   /** Waits until no other dialog is open, like the hub's own questions at startup. */
@@ -355,7 +361,7 @@ const activate: Activate = (hub) => {
    */
   const rerunView = (close?: () => void) => {
     const f = flow();
-    const state = hub.storage.get<string>(storeKey());
+    const state = saved();
     const status =
       f.steps.length === 0
         ? "This project has no onboarding steps. They go in [addons.onboarding] in ue-dev-hub.toml."
