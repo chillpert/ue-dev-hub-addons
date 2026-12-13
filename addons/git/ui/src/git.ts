@@ -960,7 +960,14 @@ function assetView(path: string, kind: string, history: Commit[] | null, commit?
 
 function head(o: GitOverview) {
   const spin = (k: string) => g.working === k && h("span", { class: "spinner small" });
-  const pullBlock = o.repoBusy ?? (o.detached ? "You're looking at an older version. Go back to your branch first." : null) ?? (o.editorRunning ? "Unreal Editor is open. Close it before you update." : o.strategy !== "rebase" ? "This project updates by merging. Update from the Launch page." : null);
+  // Update gets two things: commits the server has on this branch (a teammate's, or yours from
+  // another computer), and the new changes on the base branch.
+  const theirs = o.interrupted ? 0 : o.serverOnly;
+  const mergeOnly = o.strategy !== "rebase" && !o.fastForward ? "This project updates by merging. Update from the Launch page." : null;
+  const news = theirs + (mergeOnly ? 0 : o.incoming);
+  const pullBlock = o.repoBusy ?? (o.detached ? "You're looking at an older version. Go back to your branch first." : null) ?? (o.editorRunning ? "Unreal Editor is open. Close it before you update." : news ? null : o.incoming ? mergeOnly : null);
+  const pullTitle = theirs ? `Get ${plural(theirs, "commit")} the server has on ${o.branch}${o.incoming && !mergeOnly ? `, and the new changes from ${o.baseBranch}` : ""}` : o.incoming ? `Get the new changes from ${o.baseBranch}` : `Up to date with ${o.baseBranch}`;
+  const status = [theirs > 0 && `${plural(theirs, "new commit")} on ${o.branch}`, o.incoming > 0 && `${plural(o.incoming, "new change")} on ${o.baseBranch}`].filter(Boolean).join(", ");
   const canPush = !o.onBase && o.pushPolicy !== "never" && !o.detached;
   return h(
     "header",
@@ -973,7 +980,7 @@ function head(o: GitOverview) {
       h("span", { class: "branch-name", title: o.detached ? "An older version is checked out" : "The branch this folder is on" }, icon("branch", 16), h("span", { class: "mono" }, o.detached ? `${o.detached.hash} (older version)` : o.branch)),
       o.editorRunning &&
         h("span", { class: "editor-lock", title: "Unreal Editor has the project's files open. Staging, committing, pushing and looking around work; whatever changes files on disk is locked until you close it." }, icon("lock", 14), "Unreal Editor is open"),
-      h("span", { class: "muted small" }, o.incoming ? `${plural(o.incoming, "new change")} on ${o.baseBranch}` : `Up to date with ${o.baseBranch}`),
+      h("span", { class: "muted small" }, status || `Up to date with ${o.baseBranch}`),
     ),
     h(
       "div",
@@ -981,16 +988,16 @@ function head(o: GitOverview) {
       h("button", { class: "btn", title: "Check the server for new changes and file locks", disabled: blocked(), onclick: check }, spin("check") || icon("refresh", 16), "Check"),
       h(
         "button",
-        { class: `btn ${o.incoming && !pullBlock ? "primary" : ""}`, disabled: blocked() || !o.incoming || !!pullBlock, title: pullBlock ?? (o.incoming ? `Get the new changes from ${o.baseBranch}` : `Up to date with ${o.baseBranch}`), onclick: pullDialog },
-        spin("pull") || icon("download", 16),
-        o.incoming ? "Update" : "Up to date",
-        o.incoming > 0 && h("span", { class: "count" }, o.incoming),
+        { class: `btn ${news && !pullBlock ? "primary" : ""}`, disabled: blocked() || !news || !!pullBlock, title: pullBlock ?? pullTitle, onclick: update },
+        spin("pull") || spin("restore") || icon("download", 16),
+        theirs || o.incoming ? "Update" : "Up to date",
+        (theirs || o.incoming) > 0 && h("span", { class: "count" }, theirs + o.incoming),
       ),
       canPush &&
         h(
           "button",
           {
-            class: `btn ${o.ahead && !o.incoming ? "primary" : ""}`,
+            class: `btn ${o.ahead && !o.incoming && !theirs ? "primary" : ""}`,
             disabled: blocked() || (o.onServer && !o.ahead),
             title: !o.onServer ? "Put this branch on the server for the first time" : o.ahead ? `Send ${plural(o.ahead, "commit")} to the server` : "Nothing to push",
             onclick: push,
@@ -1091,24 +1098,6 @@ function banners(o: GitOverview) {
         h("button", { class: "btn small primary", disabled: blocked() || !o.incoming, onclick: pullDialog }, icon("download", 14), "Update"),
       ),
     );
-  if (o.serverOnly > 0 && !o.interrupted)
-    out.push(
-      h(
-        "div",
-        { class: "banner warn" },
-        h(
-          "div",
-          { class: "col gap-xs grow min0" },
-          h("strong", {}, `The server has ${plural(o.serverOnly, "commit")} on ${o.branch} that ${o.serverOnly === 1 ? "isn't" : "aren't"} here`),
-          h(
-            "p",
-            {},
-            "Pushed by a teammate or from another computer. Push and Update wait until you have them. Getting them puts your own commits on top of the server's, so nobody's work is lost, and saves a restore point first.",
-          ),
-        ),
-        h("button", { class: "btn small primary", disabled: blocked() || o.editorRunning, title: o.editorRunning ? "Close Unreal Editor first" : "", onclick: getServerCommits }, icon("download", 14), "Get them"),
-      ),
-    );
   if (o.replacesOnServer && !o.interrupted)
     out.push(
       h(
@@ -1149,7 +1138,7 @@ function banners(o: GitOverview) {
     out.push(
       h(
         "div",
-        { class: "banner warn" },
+        { class: "banner" },
         h("div", { class: "col gap-xs grow min0" }, h("strong", {}, `You're on ${o.baseBranch}`), h("p", {}, `Changes reach ${o.baseBranch} only through a pull request, so you can't commit here. Make a branch for your work in the branch list under the project name (Ctrl+K); your uncommitted changes come along.`)),
         h("span", { class: "small muted nowrap" }, "New branch: under the project name"),
       ),
@@ -2857,15 +2846,23 @@ export function enterGit() {
 
 // ---------- Actions ----------
 
-async function getServerCommits() {
-  const done = await run("restore", async () => {
-    await api.gitGetServerCommits();
-    return true;
-  });
-  if (done) {
+/// The header's Update: first the commits the server has on this branch (a teammate's, or yours
+/// from another computer), then the new changes on the base branch.
+async function update() {
+  const o = g.overview;
+  if (o && o.serverOnly > 0 && !o.interrupted) {
+    const n = o.serverOnly;
+    const done = await run("restore", async () => {
+      await api.gitGetServerCommits();
+      return true;
+    });
+    if (!done) return;
     g.history = null;
-    toast("Got the commits from the server. Your own commits are on top of them.");
+    toast(`Got ${plural(n, "commit")} from the server. Your own commits are on top of ${n === 1 ? "it" : "them"}.`);
+    const now = g.overview;
+    if (!now?.incoming || (now.strategy !== "rebase" && !now.fastForward)) return;
   }
+  await pullDialog();
 }
 
 async function resolveInterrupted(goBack: boolean) {
@@ -2981,7 +2978,8 @@ async function pullDialog() {
     toast(`Already up to date with ${info.defaultBranch}.`);
     return loadGit();
   }
-  if (info.strategy !== "rebase") {
+  const forward = !!g.overview?.fastForward;
+  if (info.strategy !== "rebase" && !forward) {
     toast("This project updates by merging. Update from the Launch page instead.", "error");
     return;
   }
@@ -3001,7 +2999,9 @@ async function pullDialog() {
             { class: "muted small" },
             i.onDefaultBranch
               ? `Your copy of ${i.defaultBranch} moves forward to match the server.`
-              : `Your ${plural(i.myCommits, "commit")} on ${i.branch} ${i.myCommits === 1 ? "is" : "are"} replayed on top (rebase, no merge commits). Uncommitted changes are set aside and put back, and a backup of your branch is kept.`,
+              : forward
+                ? `${i.branch} has no commits of its own, so it moves forward to the newest ${i.defaultBranch}.`
+                : `Your ${plural(i.myCommits, "commit")} on ${i.branch} ${i.myCommits === 1 ? "is" : "are"} replayed on top (rebase, no merge commits). Uncommitted changes are set aside and put back, and a backup of your branch is kept.`,
           ),
       !i.blockedReason &&
         i.canPush &&

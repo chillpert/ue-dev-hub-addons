@@ -387,7 +387,9 @@ fn test_host(root: &Path, base: &str, name: &str, params: Value) -> Result<Value
         host::APPLY_UPDATE => {
             let backup = format!("{backups}1");
             git(&["update-ref", &backup, "HEAD"])?;
-            let out = git(&["rebase", &format!("refs/heads/{base}")])?;
+            // Like the hub: the base branch itself moves forward to the server's copy.
+            let target = if branch == base { format!("refs/remotes/origin/{base}") } else { format!("refs/heads/{base}") };
+            let out = git(&["rebase", &target])?;
             if !out.ok {
                 return Err(out.message());
             }

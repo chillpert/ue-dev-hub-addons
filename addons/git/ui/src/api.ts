@@ -30,6 +30,8 @@ export interface GitOverview {
   repoBusy: string | null;
   editorRunning: boolean;
   strategy: "merge" | "rebase";
+  /// An update only moves this branch forward: nothing here to rebase or merge.
+  fastForward: boolean;
   pushPolicy: "ask" | "always" | "never";
   /** A change to the history that started and never finished. */
   interrupted: { label: string; point: string; branch: string; midRebase: boolean; foreign: boolean } | null;

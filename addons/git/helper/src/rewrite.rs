@@ -1211,7 +1211,7 @@ mod tests {
         commit_file(&log, &p, "D.txt", b"d\n");
         write(&work, "Notes.txt", b"uncommitted\n");
         sh(&work, &["fetch", "-q", "origin"]);
-        assert!(push(&log, &p).unwrap_err().contains("Get them"));
+        assert!(push(&log, &p).unwrap_err().contains("Update first"));
         assert_eq!(server_state(&p), Some((1, 1)));
 
         let point = get_server_commits(&log, &p).unwrap();

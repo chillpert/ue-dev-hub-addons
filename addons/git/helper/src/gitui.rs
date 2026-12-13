@@ -141,10 +141,13 @@ pub struct Overview {
     pub ahead: usize,
     /// New commits on the base branch since the last check.
     pub incoming: usize,
+    /// An update only moves this branch forward: every commit here is on the base branch
+    /// already, so there's nothing to rebase or merge.
+    pub fast_forward: bool,
     pub files: Vec<FileChange>,
     pub repo_busy: Option<String>,
     pub editor_running: bool,
-    /// "merge" or "rebase". The Git page only updates by rebasing.
+    /// "merge" or "rebase". The Git page only updates by rebasing, or by moving forward.
     pub strategy: String,
     /// "ask", "always" or "never".
     pub push_policy: String,
@@ -519,6 +522,7 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
                     on_server: false,
                     ahead: 0,
                     incoming: 0,
+                    fast_forward: false,
                     files,
                     repo_busy,
                     editor_running,
@@ -534,10 +538,12 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
         };
         let refs = Refs::read(project)?;
         let on_server = refs.has(&remote_ref(&branch));
-        let server = s.spawn(move || if on_server { crate::rewrite::server_state(project) } else { None });
         // A base branch that isn't on the server yet (a new repository) takes its first commit
         // and its first push from here, like any branch.
         let on_base = is_base(&branch, &base_branch) && on_server;
+        // On the base branch, what the server has more is simply what an update brings in.
+        let server = s.spawn(move || if on_server && !on_base { crate::rewrite::server_state(project) } else { None });
+        let forward = s.spawn(move || update_moves_forward(project));
         // A branch with no commits yet has no ref, and nothing to compare.
         let (ahead, incoming) = if refs.has(&format!("refs/heads/{branch}")) {
             // Like the hub: with the base branch checked out in another worktree, its local copy
@@ -567,6 +573,7 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             on_server,
             ahead,
             incoming,
+            fast_forward: forward.join().unwrap_or(false),
             files,
             repo_busy,
             editor_running,
@@ -1028,7 +1035,7 @@ fn push_rev(log: &Log, project: &Project, rev: &str, expect: Option<&str>) -> Re
         run_streamed(log, project, &["push", "--progress", &lease, "origin", &refspec], "Couldn't push. Your branch on the server changed meanwhile, or the connection dropped. Press Check, then try again.")?;
     } else {
         return Err(format!(
-            "Your branch '{branch}' on the server has {server_only} commit(s) that aren't on this computer, probably pushed from another computer or by a teammate. Pushing would overwrite them, so it's blocked. Get them first (the button at the top of the page), then push."
+            "Your branch '{branch}' on the server has {server_only} commit(s) that aren't on this computer, probably pushed from another computer or by a teammate. Pushing would overwrite them, so it's blocked. Update first (the button at the top of the page), then push."
         ));
     }
     if whole {
@@ -1056,9 +1063,24 @@ fn note_pushed(log: &Log, project: &Project, remote: &str, rev: &str) {
     let _ = run(log, project, &["update-ref", remote, rev]);
 }
 
-/// The update from the Launch screen, but only by rebasing: the Git page never makes merge commits.
+/// Whether an update only moves this branch forward: every commit here is on the base branch
+/// already (always so on the base branch itself, which takes no commits from here), so there's
+/// nothing to rebase or merge.
+fn update_moves_forward(project: &Project) -> bool {
+    let Ok(branch) = current_branch(project) else {
+        return false;
+    };
+    let base = project.default_branch();
+    let on_base = is_base(&branch, &base);
+    let base_elsewhere = !on_base && worktree_with(project, &base).is_some();
+    let target = git::update_target(on_base || base_elsewhere, &base);
+    ref_exists(project, &target) && count_revs(project, &["HEAD".into(), format!("^{target}")]).is_ok_and(|own| own == 0)
+}
+
+/// The update from the Launch screen, but only by rebasing or by moving the branch forward: the
+/// Git page never makes merge commits.
 pub fn pull(log: &Log, project: &Project, push: bool) -> Result<git::UpdateResult, String> {
-    if project.config.git.update != "rebase" {
+    if project.config.git.update != "rebase" && !update_moves_forward(project) {
         return Err("This project updates by merging (git.update in ue-dev-hub.toml). The Git page only rebases, so update from the Launch page instead.".into());
     }
     // Commits a pull request squashed into the base branch can't be rebased: none of them
@@ -2475,7 +2497,29 @@ pub(crate) mod tests {
         let work = scenario("pullmerge");
         write(&work, "ue-dev-hub.local.toml", b"[git]\nupdate = \"merge\"\n");
         let p = project(&work);
-        assert!(pull(&Log::default(), &p, false).unwrap_err().contains("only rebases"));
+        let log = Log::default();
+        commit_file(&log, &p, "Mine.txt", b"m\n");
+        assert!(!overview(&p).unwrap().fast_forward);
+        assert!(pull(&log, &p, false).unwrap_err().contains("only rebases"));
+    }
+
+    #[test]
+    fn updates_the_base_branch_also_where_the_project_merges() {
+        let work = scenario("pullbase");
+        write(&work, "ue-dev-hub.local.toml", b"[git]\nupdate = \"merge\"\n");
+        sh(&work, &["checkout", "-q", "develop"]);
+        let p = project(&work);
+        let log = Log::default();
+        teammate_commit(&work, "Team.txt", b"t\n");
+        git::check_updates(&log, &p).unwrap();
+        let o = overview(&p).unwrap();
+        assert!(o.on_base && o.fast_forward);
+        // What the server has more is what Update brings, not a push to "your branch" to get first.
+        assert_eq!((o.incoming, o.server_only, o.replaces_on_server), (1, 0, false));
+        pull(&log, &p, false).unwrap();
+        let o = overview(&p).unwrap();
+        assert_eq!((o.incoming, o.server_only), (0, 0));
+        assert!(work.join("Team.txt").is_file());
     }
 
     #[test]

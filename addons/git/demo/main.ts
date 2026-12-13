@@ -75,22 +75,27 @@ function view(l: Lock) {
 }
 
 function overview() {
+  // ?base: on the base branch of a project that updates by merging, with new commits to get.
+  const base = location.search.includes("base");
   return {
     root: "C:/Users/you/Repos/Marmortal",
-    branch: "feat/bp-migration",
+    branch: base ? "develop" : "feat/bp-migration",
     baseBranch: "develop",
-    onBase: false,
+    onBase: base,
     branches: ["develop", "feat/bp-migration"],
     onServer: true,
-    ahead: S.ahead,
-    incoming: 0,
-    files: changed,
+    ahead: base ? 0 : S.ahead,
+    incoming: base ? 5 : 0,
+    fastForward: base,
+    files: base ? [] : changed,
     repoBusy: null,
     editorRunning: location.search.includes("editor"),
-    strategy: "rebase",
+    strategy: base ? "merge" : "rebase",
     pushPolicy: "ask",
     interrupted: null,
     replacesOnServer: false,
+    // ?theirs: a teammate pushed to this branch.
+    serverOnly: location.search.includes("theirs") ? 2 : 0,
     landed: 0,
     detached: null,
   };
