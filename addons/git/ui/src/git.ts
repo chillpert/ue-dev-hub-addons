@@ -1099,7 +1099,7 @@ function banners(o: GitOverview) {
     );
   // A note, not a warning: Update in the header gets them.
   if (o.serverOnly > 0 && !o.interrupted)
-    out.push(h("div", { class: "banner" }, h("strong", {}, `The server has ${plural(o.serverOnly, "commit")} on ${o.branch} that ${o.serverOnly === 1 ? "isn't" : "aren't"} here.`), h("span", { class: "muted" }, "Update gets them.")));
+    out.push(h("div", { class: "banner note" }, h("strong", {}, `The server has ${plural(o.serverOnly, "commit")} on ${o.branch} that ${o.serverOnly === 1 ? "isn't" : "aren't"} here.`), h("span", { class: "muted" }, "Update gets them.")));
   if (o.replacesOnServer && !o.interrupted)
     out.push(
       h(
@@ -1136,15 +1136,6 @@ function banners(o: GitOverview) {
       ),
     );
   }
-  if (o.onBase)
-    out.push(
-      h(
-        "div",
-        { class: "banner" },
-        h("div", { class: "col gap-xs grow min0" }, h("strong", {}, `You're on ${o.baseBranch}`), h("p", {}, `Changes reach ${o.baseBranch} only through a pull request, so you can't commit here. Make a branch for your work in the branch list under the project name (Ctrl+K); your uncommitted changes come along.`)),
-        h("span", { class: "small muted nowrap" }, "New branch: under the project name"),
-      ),
-    );
   const theirs = lockedByOthers(o.files);
   if (theirs.length && !o.repoBusy) {
     const owners = [...new Set(theirs.map((f) => nameOf(lockOf(f.path)!.owner)))];

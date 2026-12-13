@@ -61,6 +61,12 @@
 .banner.inset {
   margin: 12px 14px 0;
 }
+/* Good to know, nothing to act on: plain gray, apart from the page's blue-tinted cards. */
+.banner.note {
+  background: #26282d;
+  border-color: #3b3e46;
+  color: var(--text-2);
+}
 .git-split {
   display: grid;
   grid-template-columns: minmax(320px, 36%) minmax(0, 1fr);
