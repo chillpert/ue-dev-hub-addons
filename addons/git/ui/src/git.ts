@@ -967,7 +967,6 @@ function head(o: GitOverview) {
   const news = theirs + (mergeOnly ? 0 : o.incoming);
   const pullBlock = o.repoBusy ?? (o.detached ? "You're looking at an older version. Go back to your branch first." : null) ?? (o.editorRunning ? "Unreal Editor is open. Close it before you update." : news ? null : o.incoming ? mergeOnly : null);
   const pullTitle = theirs ? `Get ${plural(theirs, "commit")} the server has on ${o.branch}${o.incoming && !mergeOnly ? `, and the new changes from ${o.baseBranch}` : ""}` : o.incoming ? `Get the new changes from ${o.baseBranch}` : `Up to date with ${o.baseBranch}`;
-  const status = [theirs > 0 && `${plural(theirs, "new commit")} on ${o.branch}`, o.incoming > 0 && `${plural(o.incoming, "new change")} on ${o.baseBranch}`].filter(Boolean).join(", ");
   const canPush = !o.onBase && o.pushPolicy !== "never" && !o.detached;
   return h(
     "header",
@@ -980,7 +979,7 @@ function head(o: GitOverview) {
       h("span", { class: "branch-name", title: o.detached ? "An older version is checked out" : "The branch this folder is on" }, icon("branch", 16), h("span", { class: "mono" }, o.detached ? `${o.detached.hash} (older version)` : o.branch)),
       o.editorRunning &&
         h("span", { class: "editor-lock", title: "Unreal Editor has the project's files open. Staging, committing, pushing and looking around work; whatever changes files on disk is locked until you close it." }, icon("lock", 14), "Unreal Editor is open"),
-      h("span", { class: "muted small" }, status || `Up to date with ${o.baseBranch}`),
+      h("span", { class: "muted small" }, o.incoming ? `${plural(o.incoming, "new change")} on ${o.baseBranch}` : `Up to date with ${o.baseBranch}`),
     ),
     h(
       "div",
@@ -1098,6 +1097,9 @@ function banners(o: GitOverview) {
         h("button", { class: "btn small primary", disabled: blocked() || !o.incoming, onclick: pullDialog }, icon("download", 14), "Update"),
       ),
     );
+  // A note, not a warning: Update in the header gets them.
+  if (o.serverOnly > 0 && !o.interrupted)
+    out.push(h("div", { class: "banner" }, h("strong", {}, `The server has ${plural(o.serverOnly, "commit")} on ${o.branch} that ${o.serverOnly === 1 ? "isn't" : "aren't"} here.`), h("span", { class: "muted" }, "Update gets them.")));
   if (o.replacesOnServer && !o.interrupted)
     out.push(
       h(
