@@ -571,7 +571,7 @@ const STEP_TEXT: Record<string, [string, string?]> = {
   commit: ["Committing"],
   push: ["Pushing"],
   "push-plan": ["Checking the server"],
-  pull: ["Updating", "Your commits are replayed on top of the newest ones."],
+  pull: ["Updating"],
   "pull-check": ["Checking for new changes"],
   unlock: ["Removing the lock file"],
 };
