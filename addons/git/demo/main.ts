@@ -70,6 +70,37 @@ let ownHistory = Array.from({ length: 150 }, (_, i) => {
   return { hash: full.slice(0, 9), full, author: "chillpert", email: "me@example.com", time: Math.floor(Date.now() / 1000) - i * 3600, authored: Math.floor(Date.now() / 1000) - i * 3600, merge: false, subject: `Commit number ${150 - i}` };
 });
 
+// Two stashes, each with text files and assets, so their files can be clicked like a commit's.
+const now = Math.floor(Date.now() / 1000);
+const stashFile = (kind: string, path: string, origPath: string | null = null) => ({ kind, path, origPath, binary: path.endsWith(".uasset") || path.endsWith(".umap") });
+const stashes = [
+  {
+    id: "5".repeat(40),
+    name: "Door timing experiment",
+    branch: "feat/bp-migration",
+    time: now - 2 * 3600,
+    files: [
+      stashFile("M", "Source/Marmortal/Private/Gameplay/MarMechanicalDoor.cpp"),
+      stashFile("M", "Config/DefaultGame.ini"),
+      stashFile("A", "Docs/DoorNotes.md"),
+      stashFile("R", "Config/DoorTuning.ini", "Config/DoorDefaults.ini"),
+      stashFile("M", free[42]),
+    ],
+  },
+  { id: "6".repeat(40), name: "Changes on develop: Lighting pass", branch: "develop", time: now - 3 * 86400, files: [stashFile("M", free[43]), stashFile("D", "Config/Old.ini")] },
+];
+
+/// A made-up diff for a text file, as Git prints it.
+function fakeDiff(path: string, binary?: boolean, origPath?: string) {
+  if (binary || /\.(uasset|umap)$/.test(path)) return { binary: true, text: "", truncated: false };
+  if (origPath)
+    return { binary: false, truncated: false, text: `diff --git a/${origPath} b/${path}\nsimilarity index 91%\nrename from ${origPath}\nrename to ${path}\n--- a/${origPath}\n+++ b/${path}\n@@ -1,4 +1,4 @@\n [Door]\n-OpenTime=1.2\n+OpenTime=0.8\n CloseTime=1.0\n Curve=Linear\n` };
+  const text = path.endsWith(".md")
+    ? `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,4 @@\n+# Door notes\n+\n+Open time feels slow at 1.2 s.\n+Try 0.8 s with an ease-out curve.\n`
+    : `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -12,6 +12,7 @@\n // Context line one\n // Context line two\n-OpenTime = 1.2f;\n+OpenTime = 0.8f;\n+bUseEaseOut = true;\n // Context line three\n // Context line four\n // Context line five\n`;
+  return { binary: false, text, truncated: false };
+}
+
 function view(l: Lock) {
   return { ...l, mine: l.owner === ME };
 }
@@ -165,7 +196,14 @@ async function call(method: string, p: any): Promise<any> {
     case "diff":
       return { binary: true, text: "", truncated: false };
     case "stashes":
-      return { stashes: [], total: 0 };
+      return { stashes: stashes.slice(p.skip ?? 0, (p.skip ?? 0) + (p.limit ?? 30)), total: stashes.length };
+    case "stashDiff":
+    case "commitDiff":
+      await wait(120);
+      return fakeDiff(p.path, p.binary, p.origPath);
+    case "pathsExist":
+      // Stashing took the new and renamed files away.
+      return (p.paths as string[]).map((path) => !stashes.some((s) => s.files.some((f) => f.path === path && (f.kind === "A" || f.kind === "R"))));
     case "history": {
       // A branch with 150 commits of its own, more than the 100 the list loads at once.
       const commits = ownHistory.slice(p.skip ?? 0, (p.skip ?? 0) + (p.limit ?? 100));
@@ -188,7 +226,7 @@ async function call(method: string, p: any): Promise<any> {
     case "prContext":
       return { repo: null };
     case "commitDetails":
-      return { body: "", files: [] };
+      return { body: "", files: stashes[0].files };
   }
   throw new Error(`The demo doesn't fake '${method}'.`);
 }
@@ -311,8 +349,9 @@ const ret = activate(hubObj) as { pages: Record<string, { render: () => HTMLElem
 screen = ret.pages.git;
 render();
 screen.enter?.();
-// Opens on the Locks tab: click it once, the same as a person would.
+// Opens on the Locks tab (`?stashes`: the Stashes tab): click it once, the same as a person would.
+const startTab = location.search.includes("stashes") ? "Stashes" : "Locks";
 const open = setInterval(() => {
-  const tab = [...document.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((b) => b.textContent?.startsWith("Locks"));
+  const tab = [...document.querySelectorAll<HTMLButtonElement>("[role=tab]")].find((b) => b.textContent?.startsWith(startTab));
   if (tab) (clearInterval(open), tab.click());
 }, 100);

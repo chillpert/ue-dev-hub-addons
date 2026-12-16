@@ -263,6 +263,9 @@ export const api = {
   gitStashes: (skip: number, limit: number) => read<StashPage>("stashes", { skip, limit }),
   gitStashPush: (name: string, paths: string[] | null) => step<void>("Stashing", "stashPush", { name, paths }),
   gitStashPop: (id: string) => step<void>("Bringing back a stash", "stashPop", { id }),
+  gitStashDiff: (id: string, path: string, binary?: boolean, origPath?: string) => read<Diff>("stashDiff", { id, path, binary, origPath }),
+  /** Whether each path, relative to the top of the repository, is on disk now. */
+  gitPathsExist: (paths: string[]) => read<boolean[]>("pathsExist", { paths }),
   gitStashDrop: (id: string) => step<void>("Deleting a stash", "stashDrop", { id }),
   /** `query` keeps commits that match the search, `path` those that changed the file. */
   gitHistory: (skip: number, limit: number, query: string, path: string | null) => read<GitHistory>("history", { skip, limit, query, path }),
@@ -278,7 +281,7 @@ export const api = {
   gitResolveInterrupted: (goBack: boolean) => step<void>("Finishing an interrupted change", "resolveInterrupted", { goBack }),
   gitRestorePoints: () => read<RestorePoint[]>("restorePoints"),
   gitCommitDetails: (hash: string) => read<CommitDetails>("commitDetails", { hash }),
-  gitCommitDiff: (hash: string, path: string, binary?: boolean) => read<Diff>("commitDiff", { hash, path, binary }),
+  gitCommitDiff: (hash: string, path: string, binary?: boolean, origPath?: string) => read<Diff>("commitDiff", { hash, path, binary, origPath }),
   gitFileHistory: (path: string) => read<Commit[]>("fileHistory", { path }),
   gitLocks: () => read<FileLock[]>("locks"),
   /** Every file .gitattributes marks lockable in this checkout. */

@@ -52,6 +52,8 @@ fn handle(ctx: &Ctx, method: &str, params: Value) -> Result<Value, String> {
         "stashes" => json(gitui::stashes_page(&p, opt(a, "skip").unwrap_or(0), opt(a, "limit").unwrap_or(usize::MAX))),
         "stashPush" => json(gitui::stash_push(&log, &p, &arg::<String>(a, "name")?, arg(a, "paths")?)),
         "stashPop" => json(gitui::stash_pop(&log, &p, &arg::<String>(a, "id")?)),
+        "stashDiff" => json(gitui::stash_diff(&p, &arg::<String>(a, "id")?, &arg::<String>(a, "path")?, opt(a, "binary"), opt::<String>(a, "origPath").as_deref())),
+        "pathsExist" => json(gitui::paths_exist(&p, &arg::<Vec<String>>(a, "paths")?)),
         "stashDrop" => json(gitui::stash_drop(&log, &p, &arg::<String>(a, "id")?)),
         "history" => json(gitui::history_page(
             &p,
@@ -70,7 +72,7 @@ fn handle(ctx: &Ctx, method: &str, params: Value) -> Result<Value, String> {
         "resolveInterrupted" => json(rewrite::resolve_interrupted(&log, &p, arg(a, "goBack")?)),
         "restorePoints" => json(rewrite::restore_points(&p)),
         "commitDetails" => json(gitui::commit_details(&p, &arg::<String>(a, "hash")?)),
-        "commitDiff" => json(gitui::commit_diff_with(&p, &arg::<String>(a, "hash")?, &arg::<String>(a, "path")?, opt(a, "binary"))),
+        "commitDiff" => json(gitui::commit_diff_with(&p, &arg::<String>(a, "hash")?, &arg::<String>(a, "path")?, opt(a, "binary"), opt::<String>(a, "origPath").as_deref())),
         "fileHistory" => json(gitui::file_history(&p, &arg::<String>(a, "path")?)),
         "locks" => json(gitui::locks(&p)),
         "lockableFiles" => json(locks::lockable_files(&p)),

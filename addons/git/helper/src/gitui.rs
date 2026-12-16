@@ -1486,6 +1486,31 @@ pub fn stash_pop(log: &Log, project: &Project, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// One stashed file against the commit it was stashed on. A file that was new and untracked
+/// sits in the stash's third commit, which has no parent, so it shows as all new.
+/// `orig`: a renamed file's old name.
+pub fn stash_diff(project: &Project, id: &str, path: &str, binary: Option<bool>, orig: Option<&str>) -> Result<Diff, String> {
+    check_hash(id)?;
+    let paths = diff_paths(path, orig)?;
+    if binary == Some(true) || is_binary_path(project, path) {
+        return Ok(Diff { binary: true, ..Default::default() });
+    }
+    let error = "Couldn't read the stashed file.";
+    let base = format!("{id}^1");
+    let mut args = vec!["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-M", &base, id, "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let out = read_raw(project, &args, error)?;
+    if !out.trim().is_empty() {
+        return Ok(finish_diff(out));
+    }
+    let untracked = format!("{id}^3");
+    if !read(project, &["rev-parse", "--verify", "-q", &untracked])?.ok {
+        return Ok(Diff::default());
+    }
+    let out = read_raw(project, &["-c", "core.quotePath=false", "show", "--format=", "--no-color", "--no-ext-diff", &untracked, "--", path], error)?;
+    Ok(finish_diff(out))
+}
+
 pub fn stash_drop(log: &Log, project: &Project, id: &str) -> Result<(), String> {
     ensure_idle(project)?;
     let r = stash_ref(project, id)?;
@@ -1686,18 +1711,35 @@ pub fn commit_details(project: &Project, hash: &str) -> Result<CommitDetails, St
 
 #[cfg(test)]
 pub fn commit_diff(project: &Project, hash: &str, path: &str) -> Result<Diff, String> {
-    commit_diff_with(project, hash, path, None)
+    commit_diff_with(project, hash, path, None, None)
 }
 
-/// `binary`: what the page knows already, which saves asking Git LFS about the file.
-pub fn commit_diff_with(project: &Project, hash: &str, path: &str, binary: Option<bool>) -> Result<Diff, String> {
+/// The paths to compare for one file: with a rename's old name too, so Git pairs the two and
+/// shows what changed instead of a whole new file.
+fn diff_paths(path: &str, orig: Option<&str>) -> Result<Vec<String>, String> {
+    let paths: Vec<String> = orig.into_iter().chain([path]).map(str::to_string).collect();
+    check_paths(&paths)?;
+    Ok(paths)
+}
+
+/// `binary`: what the page knows already, which saves asking Git LFS about the file. `orig`: a
+/// renamed file's old name.
+pub fn commit_diff_with(project: &Project, hash: &str, path: &str, binary: Option<bool>, orig: Option<&str>) -> Result<Diff, String> {
     check_hash(hash)?;
-    check_paths(&[path.to_string()])?;
+    let paths = diff_paths(path, orig)?;
     if binary == Some(true) || is_binary_path(project, path) {
         return Ok(Diff { binary: true, ..Default::default() });
     }
-    let out = read_raw(project, &["-c", "core.quotePath=false", "show", "--format=", "--no-color", "--no-ext-diff", "-M", "-m", "--first-parent", hash, "--", path], "Couldn't compare the file.")?;
+    let mut args = vec!["-c", "core.quotePath=false", "show", "--format=", "--no-color", "--no-ext-diff", "-M", "-m", "--first-parent", hash, "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let out = read_raw(project, &args, "Couldn't compare the file.")?;
     Ok(finish_diff(out))
+}
+
+/// Whether each path is on disk now, relative to the top of the repository.
+pub fn paths_exist(project: &Project, paths: &[String]) -> Result<Vec<bool>, String> {
+    check_paths(paths)?;
+    Ok(paths.iter().map(|p| project.root.join(p).exists()).collect())
 }
 
 /// Deletes `.git/index.lock` that a crashed Git program left behind. Refused while any Git
@@ -2105,6 +2147,42 @@ pub(crate) mod tests {
         stash_pop(&log, &p, &id).unwrap();
         assert_eq!(staged_paths(&p), vec!["Notes.txt".to_string()]);
         assert!(changes(&p).unwrap().iter().any(|f| f.path == "Other.txt" && !f.staged));
+    }
+
+    #[test]
+    fn a_stashed_file_shows_what_changed() {
+        let work = scenario("stashdiff");
+        let p = project(&work);
+        let log = Log::default();
+        write(&work, "Notes.txt", b"stashed edit\n");
+        write(&work, "Fresh.txt", b"brand new\n");
+        stash_push(&log, &p, "Peek", None).unwrap();
+        let id = stashes(&p).unwrap()[0].id.clone();
+        assert!(stash_diff(&p, &id, "Notes.txt", None, None).unwrap().text.contains("+stashed edit"));
+        assert!(stash_diff(&p, &id, "Fresh.txt", None, None).unwrap().text.contains("+brand new"));
+        assert!(stash_diff(&p, &id, "Content/Map.umap", Some(true), None).unwrap().binary);
+        assert_eq!(paths_exist(&p, &["Notes.txt".into(), "Fresh.txt".into()]).unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn a_stashed_rename_shows_as_a_rename() {
+        let work = scenario("stashdiffrename");
+        let p = project(&work);
+        let log = Log::default();
+        let lines: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        write(&work, "Long.txt", lines.as_bytes());
+        sh(&work, &["add", "-A"]);
+        sh(&work, &["commit", "-qm", "Long"]);
+        std::fs::remove_file(work.join("Long.txt")).unwrap();
+        write(&work, "Longer.txt", lines.replace("line 7\n", "line seven\n").as_bytes());
+        sh(&work, &["add", "-A"]);
+        stash_push(&log, &p, "Moved", None).unwrap();
+        let s = &stashes(&p).unwrap()[0];
+        let f = s.files.iter().find(|f| f.path == "Longer.txt").unwrap();
+        assert_eq!(f.orig_path.as_deref(), Some("Long.txt"));
+        let d = stash_diff(&p, &s.id, &f.path, None, f.orig_path.as_deref()).unwrap();
+        assert!(d.text.contains("rename from Long.txt") && d.text.contains("+line seven"), "{}", d.text);
+        assert!(!d.text.contains("+line 1\n"));
     }
 
     #[test]

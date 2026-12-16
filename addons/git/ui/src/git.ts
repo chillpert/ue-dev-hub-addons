@@ -63,6 +63,10 @@ const g = {
   stashTotal: 0,
   stashesLoading: false,
   selStash: null as string | null,
+  /// The picked file of the picked stash, and what changed in it.
+  selStashFile: null as string | null,
+  stashDiff: null as Diff | null,
+  stashDiffError: null as string | null,
   summary: "",
   body: "",
   /// What's running from this page, like "push", for spinners.
@@ -114,6 +118,9 @@ export function resetGit() {
     stashTotal: 0,
     stashesLoading: false,
     selStash: null,
+    selStashFile: null,
+    stashDiff: null,
+    stashDiffError: null,
     summary: "",
     body: "",
     log: [],
@@ -124,6 +131,7 @@ export function resetGit() {
   assetHistories.clear();
   detailsCache.clear();
   commitDiffCache.clear();
+  stashDiffCache.clear();
   rows.clear();
   if (g.tab === "prs") g.tab = "changes";
   resetPrs();
@@ -380,6 +388,7 @@ async function loadStashes(more = false) {
   const token = g.token;
   if (more && (g.stashesLoading || g.stashes.length >= g.stashTotal)) return;
   const skip = more ? g.stashes.length : 0;
+  if (!more) stashFileOnDisk.clear();
   const limit = more ? STASH_PAGE : Math.max(STASH_PAGE, g.stashes.length);
   g.stashesLoading = true;
   try {
@@ -388,6 +397,8 @@ async function loadStashes(more = false) {
     g.stashes = more ? [...g.stashes, ...page.stashes.filter((s) => !g.stashes.some((x) => x.id === s.id))] : page.stashes;
     g.stashTotal = page.total;
     if (!g.stashes.some((x) => x.id === g.selStash)) g.selStash = g.stashes[0]?.id ?? null;
+    const picked = g.stashes.find((x) => x.id === g.selStash);
+    if (picked) pickStashFile(picked);
   } catch {
     // The tab shows what it had; the next refresh tries again.
   } finally {
@@ -409,7 +420,7 @@ function fetchCommitDiff(hash: string, file: ChangedPath) {
   const key = commitDiffKey(hash, file.path);
   const hit = commitDiffCache.get(key);
   if (hit) return Promise.resolve(hit);
-  return api.gitCommitDiff(hash, file.path, file.binary || undefined).then((d) => {
+  return api.gitCommitDiff(hash, file.path, file.binary || undefined, file.origPath ?? undefined).then((d) => {
     commitDiffCache.set(key, d);
     return d;
   });
@@ -473,6 +484,58 @@ async function loadCommitDiff() {
   } catch (e) {
     if (g.selCommit === hash && g.selCommitFile === path) {
       g.detailsError = errorText(e);
+      rerender();
+    }
+  }
+}
+
+/// Stashed files' diffs by stash and path. A stash never changes, so each is fetched once.
+const stashDiffCache = new Map<string, Diff>();
+
+function fetchStashDiff(id: string, file: ChangedPath) {
+  const key = commitDiffKey(id, file.path);
+  const hit = stashDiffCache.get(key);
+  if (hit) return Promise.resolve(hit);
+  return api.gitStashDiff(id, file.path, file.binary || undefined, file.origPath ?? undefined).then((d) => {
+    stashDiffCache.set(key, d);
+    return d;
+  });
+}
+
+/// Whether a stashed file is on disk now, by path; until known, it counts as missing. Stashing
+/// takes new files away, so "Show in Explorer" only shows for files that are there.
+const stashFileOnDisk = new Map<string, boolean>();
+
+function checkOnDisk(path: string) {
+  if (stashFileOnDisk.has(path)) return;
+  api
+    .gitPathsExist([path])
+    .then(([there]) => {
+      stashFileOnDisk.set(path, !!there);
+      if (there && g.selStashFile === path) rerender();
+    })
+    .catch(() => {});
+}
+
+/// Picks a file of the stash and loads what changed in it. Without `path`, keeps the picked
+/// file when the stash has it, else picks its first.
+async function pickStashFile(s: Stash, path?: string) {
+  const next = path ?? (s.files.some((f) => f.path === g.selStashFile) ? g.selStashFile : s.files[0]?.path ?? null);
+  const file = s.files.find((f) => f.path === next);
+  if (g.selStashFile !== next) g.stashDiffError = null;
+  g.selStashFile = next;
+  g.stashDiff = file ? stashDiffCache.get(commitDiffKey(s.id, file.path)) ?? null : null;
+  if (file) checkOnDisk(file.path);
+  if (!file || g.stashDiff) return;
+  try {
+    const d = await fetchStashDiff(s.id, file);
+    if (g.selStash === s.id && g.selStashFile === file.path) {
+      g.stashDiff = d;
+      rerender();
+    }
+  } catch (e) {
+    if (g.selStash === s.id && g.selStashFile === file.path) {
+      g.stashDiffError = errorText(e);
       rerender();
     }
   }
@@ -832,7 +895,7 @@ function buildDiff(d: Diff, key: string) {
     shown++;
   }
   const cut = d.truncated || shown >= MAX_LINES;
-  if (!rows.length) return h("div", { class: "empty" }, "No text changes. Only the file's mode or line endings changed.");
+  if (!rows.length) return h("div", { class: "empty" }, /^similarity index 100%$/m.test(d.text) ? "Only renamed. The content is the same." : "No text changes. Only the file's mode or line endings changed.");
   return h(
     "div",
     { class: "diff-wrap", "data-keep-scroll": key },
@@ -2505,7 +2568,7 @@ function commitCards(o: GitOverview, sel: LogEntry) {
       d.files.length === 0 && h("p", { class: "muted small" }, "This commit doesn't change any files directly."),
     ),
   );
-  return h("div", { class: "c-column", "data-keep-scroll": "git-commit" }, commitBox, filesBox, file && fileCard(file, sel));
+  return h("div", { class: "c-column", "data-keep-scroll": "git-commit" }, commitBox, filesBox, file && fileCard(file, g.commitDiff, sel.full));
 }
 
 /// Brings the picked file's card into view after a click, when it's below the visible part.
@@ -2520,9 +2583,10 @@ function revealFileCard() {
   });
 }
 
-/// The picked file of a commit: its diff, or for an asset what it is and its recent changes.
-function fileCard(file: ChangedPath, sel: LogEntry) {
-  const diff = g.commitDiff;
+/// The picked file of a commit or stash: its diff, or for an asset what it is and its recent
+/// changes. `here`: the commit it's shown in, marked in that list. `onDisk`: false hides "Show
+/// in Explorer", for a file that isn't there.
+function fileCard(file: ChangedPath, diff: Diff | null, here: string | null, onDisk = true) {
   const ext = file.path.split(".").pop()?.toLowerCase() ?? "";
   const label = ext === "umap" ? "Map" : ext === "uasset" ? "Unreal asset" : diff?.binary ? "Binary file" : "Text";
   const binary = !!diff?.binary;
@@ -2534,10 +2598,14 @@ function fileCard(file: ChangedPath, sel: LogEntry) {
       "div",
       { class: "col grow min0" },
       h("strong", { class: "ellipsis", title: file.path }, fileName(file.path)),
-      h("span", { class: "muted small ellipsis" }, binary ? `${label} · ${(KIND_LABEL[file.kind] ?? file.kind).toLowerCase()} · no text to compare` : dirName(file.path)),
+      h(
+        "span",
+        { class: "muted small ellipsis", title: file.origPath ?? "" },
+        binary ? `${label} · ${file.origPath ? `renamed from ${file.origPath}` : (KIND_LABEL[file.kind] ?? file.kind).toLowerCase()} · no text to compare` : file.origPath ? `Renamed from ${file.origPath}` : dirName(file.path),
+      ),
     ),
     binary && lockChip(file.path, file.kind),
-    h("button", { class: "btn small quiet", onclick: () => revealFile(file.path) }, icon("folder", 14), SHOW_IN_FOLDER),
+    onDisk && h("button", { class: "btn small quiet", onclick: () => revealFile(file.path) }, icon("folder", 14), SHOW_IN_FOLDER),
   );
   if (!diff) return h("div", { class: "c-card c-file-card" }, head, h("div", { class: "empty" }, lateSpinner()));
   if (!binary) return h("div", { class: "c-card c-file-card" }, head, h("div", { class: "c-diff" }, diffView(diff, "git-hdiff")));
@@ -2566,7 +2634,7 @@ function fileCard(file: ChangedPath, sel: LogEntry) {
                   h(
                     "div",
                     {
-                      class: `c-change ${c.full === sel.full ? "here" : ""}`,
+                      class: `c-change ${c.full === here ? "here" : ""}`,
                       title: `${datesTitle(c)}\nClick to show this commit`,
                       onclick: () => openFileHistory(file.path, c.full),
                       oncontextmenu: (e: MouseEvent) =>
@@ -2579,7 +2647,7 @@ function fileCard(file: ChangedPath, sel: LogEntry) {
                         ]),
                     },
                     avatar(c.author, c.email),
-                    h("span", { class: "c-change-subject ellipsis" }, c.subject, c.full === sel.full && h("span", { class: "c-here" }, " · this commit")),
+                    h("span", { class: "c-change-subject ellipsis" }, c.subject, c.full === here && h("span", { class: "c-here" }, " · this commit")),
                     h("span", { class: "c-change-when" }, `${c.author} · ${ago(c.time)}`),
                   ),
                 ),
@@ -2705,7 +2773,9 @@ function stashesTab(o: GitOverview) {
                 class: `hist-row ${sel && s.id === sel.id ? "on" : ""}`,
                 title: `Stashed ${dateText(s.time)}`,
                 onclick: () => {
+                  if (g.selStash === s.id) return;
                   g.selStash = s.id;
+                  pickStashFile(s);
                   rerender();
                 },
                 oncontextmenu: (e: MouseEvent) =>
@@ -2725,51 +2795,85 @@ function stashesTab(o: GitOverview) {
       : h("div", { class: "empty" }, h("div", { class: "col gap-s center", style: "max-width: 320px" }, icon("box", 28), h("span", {}, "Stashing puts your uncommitted changes aside, so you can switch branches or try something else. Bring them back here later."))),
     h("div", { class: "pane-foot muted small" }, "Stashes stay on this computer. They're never pushed."),
   );
-  const overlap = sel ? sel.files.filter((f) => o.files.some((x) => x.path === f.path)) : [];
-  const right = h(
-    "section",
-    { class: "pane", "aria-label": "Stash details" },
-    sel
-      ? [
-          h(
-            "div",
-            { class: "pane-head" },
-            h("div", { class: "col grow min0" }, h("strong", { class: "ellipsis" }, sel.name), h("span", { class: "muted small", title: dateText(sel.time) }, `From ${sel.branch} · ${ago(sel.time)}`)),
-            h("button", { class: "btn small", disabled: blocked(), onclick: () => dropStash(sel) }, icon("trash", 14), "Delete"),
-            h(
-              "button",
-              { class: "btn small primary", disabled: blocked() || overlap.length > 0 || o.editorRunning, title: o.editorRunning ? "Close Unreal Editor first" : "", onclick: () => popStash(sel) },
-              icon("download", 14),
-              "Bring back",
-            ),
-          ),
-          overlap.length > 0 &&
-            fileListBanner(
-              `stash-${sel.id}`,
-              "warn",
-              overlap.length === 1 ? `You changed ${fileName(overlap[0].path)} again since stashing` : `You changed ${overlap.length} of these files again since stashing`,
-              "Commit, stash or discard those changes first, so neither version gets overwritten. Then you can bring this stash back.",
-              overlap.map((f) => ({ path: f.path })),
-              "inset",
-            ),
-          sel.branch && sel.branch !== o.branch && h("p", { class: "muted small pad" }, `Stashed on ${sel.branch}. Bringing it back here puts these changes on ${o.branch}.`),
-          h(
-            "div",
-            { class: "scroll" },
-            ...sel.files.map((f) =>
-              h(
-                "div",
-                { class: "file-row static", title: f.origPath ? `${f.origPath} → ${f.path}` : f.path, oncontextmenu: (e: MouseEvent) => menu(e, [{ label: "File history", disabled: f.kind === "A", onClick: () => openFileHistory(f.path) }, { label: "Copy path", onClick: () => copy(f.path, "path") }]) },
-                kindBadge(f.kind),
-                nameCell(f.path),
-                lockBadge(f.path),
-              ),
-            ),
-          ),
-        ]
-      : h("div", { class: "empty" }, "No stash selected."),
-  );
+  const right = sel ? stashCards(o, sel) : h("section", { class: "pane" }, h("div", { class: "empty" }, "No stash selected."));
   return h("div", { class: "git-split" }, left, right);
+}
+
+/// One stash, laid out like a commit in History: the stash itself, the files in it, and the
+/// picked file (its diff, or for an asset its recent changes).
+function stashCards(o: GitOverview, sel: Stash) {
+  const overlap = sel.files.filter((f) => o.files.some((x) => x.path === f.path));
+  const file = sel.files.find((f) => f.path === g.selStashFile);
+  const stashBox = h(
+    "div",
+    { class: "c-card" },
+    h(
+      "div",
+      { class: "c-head" },
+      h("span", { class: "stash-icon c-stash-icon" }, icon("box", 16)),
+      h("div", { class: "col grow min0" }, h("strong", { class: "c-title" }, sel.name), h("span", { class: "muted small", title: dateText(sel.time) }, `From ${sel.branch} · ${ago(sel.time)}`)),
+    ),
+    h(
+      "div",
+      { class: "c-indent" },
+      h(
+        "div",
+        { class: "commit-actions" },
+        h(
+          "button",
+          { class: "btn small primary", disabled: blocked() || overlap.length > 0 || o.editorRunning, title: o.editorRunning ? "Close Unreal Editor first" : "", onclick: () => popStash(sel) },
+          icon("download", 14),
+          "Bring back",
+        ),
+        h("button", { class: "btn small redtext", disabled: blocked(), onclick: () => dropStash(sel) }, "Delete..."),
+      ),
+      sel.branch && sel.branch !== o.branch && h("p", { class: "muted small c-note" }, `Stashed on ${sel.branch}. Bringing it back here puts these changes on ${o.branch}.`),
+    ),
+    overlap.length > 0 &&
+      fileListBanner(
+        `stash-${sel.id}`,
+        "warn",
+        overlap.length === 1 ? `You changed ${fileName(overlap[0].path)} again since stashing` : `You changed ${overlap.length} of these files again since stashing`,
+        "Commit, stash or discard those changes first, so neither version gets overwritten. Then you can bring this stash back.",
+        overlap.map((f) => ({ path: f.path })),
+        "inset c-banner",
+      ),
+  );
+  const filesBox = h(
+    "div",
+    { class: "c-card" },
+    h("div", { class: "c-section-head" }, h("h4", {}, sel.files.length === 1 ? "1 file stashed" : `${sel.files.length} files stashed`)),
+    h(
+      "div",
+      { class: "c-body c-files", "data-keep-scroll": "git-stash-files" },
+      ...sel.files.map((f) =>
+        h(
+          "div",
+          {
+            class: `c-file ${f.path === g.selStashFile ? "on" : ""}`,
+            title: f.origPath ? `${f.origPath} → ${f.path}` : f.path,
+            onmouseenter: () => fetchStashDiff(sel.id, f).catch(() => {}),
+            onclick: () => {
+              pickStashFile(sel, f.path);
+              rerender();
+              revealFileCard();
+            },
+            oncontextmenu: (e: MouseEvent) => menu(e, [{ label: "File history", disabled: f.kind === "A", onClick: () => openFileHistory(f.path) }, { label: "Copy path", onClick: () => copy(f.path, "path") }]),
+          },
+          kindBadge(f.kind),
+          h("span", { class: "c-file-name" }, fileName(f.path)),
+          h("span", { class: "c-file-dir ellipsis" }, dirName(f.path)),
+        ),
+      ),
+      sel.files.length === 0 && h("p", { class: "muted small" }, "Git couldn't list the files in this stash."),
+    ),
+  );
+  const fileBox =
+    file &&
+    (g.stashDiffError
+      ? h("div", { class: "c-card" }, h("div", { class: "col gap-s center pad-s" }, h("p", { class: "pre" }, g.stashDiffError), h("button", { class: "btn small", onclick: () => ((g.stashDiffError = null), pickStashFile(sel, file.path), rerender()) }, "Try again")))
+      : fileCard(file, g.stashDiff, null, stashFileOnDisk.get(file.path) === true));
+  return h("div", { class: "c-column", "data-keep-scroll": "git-stash" }, stashBox, filesBox, fileBox);
 }
 
 // ---------- Screen ----------
