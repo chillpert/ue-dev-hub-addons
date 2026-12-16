@@ -191,7 +191,7 @@ async function checkInBackground() {
   try {
     await api.checkUpdates();
   } catch {
-    // Offline is fine here; the Check button shows the error.
+    // Offline is fine here; the Refresh button shows the error.
   }
   if (token === g.token) loadGit();
 }
@@ -984,7 +984,7 @@ function head(o: GitOverview) {
     h(
       "div",
       { class: "actions" },
-      h("button", { class: "btn", title: "Check the server for new changes and file locks", disabled: blocked(), onclick: check }, spin("check") || icon("refresh", 16), "Check"),
+      h("button", { class: "btn", title: "Check the server for new changes and file locks", disabled: blocked(), onclick: check }, spin("check") || icon("refresh", 16), "Refresh"),
       h(
         "button",
         { class: `btn ${news && !pullBlock ? "primary" : ""}`, disabled: blocked() || !news || !!pullBlock, title: pullBlock ?? pullTitle, onclick: update },
