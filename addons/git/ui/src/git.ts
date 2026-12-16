@@ -569,7 +569,7 @@ const STEP_TEXT: Record<string, [string, string?]> = {
   switch: ["Switching branches", "Files on disk change to match the other branch."],
   branch: ["Making a branch"],
   commit: ["Committing"],
-  push: ["Pushing", "Big art files can take a while."],
+  push: ["Pushing"],
   "push-plan": ["Checking the server"],
   pull: ["Updating", "Your commits are replayed on top of the newest ones."],
   "pull-check": ["Checking for new changes"],
@@ -661,7 +661,7 @@ function workingOverlay(): null {
         bar,
         title,
         note,
-        h("p", { class: "small", style: "margin:6px 0 0;color:var(--faint,#8b94a5)" }, "Please wait. Don't close the hub until this is done."),
+        h("p", { class: "small", style: "margin:6px 0 0;color:var(--faint,#8b94a5)" }, "Don't close the hub."),
       ),
     );
     // The hub puts it back on each repaint, which would start the fade-in over.
