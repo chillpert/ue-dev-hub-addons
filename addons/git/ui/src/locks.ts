@@ -459,19 +459,15 @@ export async function unlockLocks(locks: FileLock[]) {
   if (!locks.length) return;
   const theirs = locks.filter((l) => !l.mine);
   if (theirs.length && !(await confirmForce(locks))) return;
-  const mine = locks.filter((l) => l.mine);
+  // Your locks on files with uncommitted changes stay: once unlocked, someone else could lock and
+  // change them, and the changes would clash. Git LFS refuses those too, unless forced.
   const changed = uncommitted();
-  const dirty = mine.filter((l) => changed.has(l.path));
-  if (dirty.length) {
-    const go = await confirmDialog(
-      dirty.length === 1 ? `${fileName(dirty[0].path)} has uncommitted changes` : `${dirty.length} of these files have uncommitted changes`,
-      "Once you unlock, someone else can lock and change them, and your changes may clash with theirs. Git LFS only allows it by force.\n\nCommit and push first if you want to keep your changes.",
-      "Unlock anyway",
-      true,
-    );
-    if (!go) return;
-  }
-  if (mine.length > dirty.length && !k.committed) {
+  const dirty = locks.filter((l) => l.mine && changed.has(l.path));
+  const dirtyResults = dirty.map((l) => ({ path: l.path, error: "Has uncommitted changes. Commit and push them, or discard them, before you unlock." }));
+  locks = locks.filter((l) => !dirty.includes(l));
+  if (!locks.length) return results(dirty.length === 1 ? `${fileName(dirty[0].path)} stays locked` : `These ${dirty.length} files stay locked`, dirtyResults);
+  const mine = locks.filter((l) => l.mine);
+  if (mine.length && !k.committed) {
     const go = await confirmDialog(
       k.committedError ? "Couldn't check your branches" : "Still checking your branches",
       `${k.committedError ? `${k.committedError}\n\n` : ""}Your commits that aren't on ${baseName()} yet may still change ${mine.length === 1 ? "this file" : "these files"}. Once you unlock, someone else can change ${mine.length === 1 ? "it" : "them"} before your branch is merged, and the changes may clash.`,
@@ -480,7 +476,7 @@ export async function unlockLocks(locks: FileLock[]) {
     );
     if (!go) return;
   }
-  const merging = mine.filter((l) => !changed.has(l.path) && k.committed?.has(l.path));
+  const merging = mine.filter((l) => k.committed?.has(l.path));
   if (merging.length) {
     const go = await confirmDialog(
       merging.length === 1 ? `Your branch changes ${fileName(merging[0].path)}` : `Your branch changes ${merging.length} of these files`,
@@ -493,8 +489,8 @@ export async function unlockLocks(locks: FileLock[]) {
   const byId = new Map(locks.map((l) => [l.id, l]));
   const label = locks.length === 1 ? "Unlocking" : `Unlocking ${locks.length} files`;
   const out = await batch(label, locks, async (part) => {
-    const own = part.filter((l) => l.mine && !dirty.includes(l));
-    const forced = part.filter((l) => !l.mine || dirty.includes(l));
+    const own = part.filter((l) => l.mine);
+    const forced = part.filter((l) => !l.mine);
     const res: LockOutcome[] = [];
     const paths = Object.fromEntries(part.filter((l) => l.mine).map((l) => [l.id, l.path]));
     if (own.length) res.push(...(await api.unlock(own.map((l) => l.id), false, paths)));
@@ -504,7 +500,7 @@ export async function unlockLocks(locks: FileLock[]) {
   const gone = new Set(out.filter((o) => o.ok).map((o) => o.key));
   if (gone.size) page.setLocks(page.locks().filter((l) => !gone.has(l.id)));
   if (gone.size) toast(gone.size === 1 ? `Unlocked ${fileName(byId.get([...gone][0])?.path ?? "")}.` : `Unlocked ${gone.size} files.`);
-  results(`${plural(out.length - gone.size, "file")} couldn't be unlocked`, out.filter((o) => !o.ok).map((o) => ({ path: byId.get(o.key)?.path ?? o.key, error: o.error ?? "" })));
+  results(`${plural(out.length - gone.size + dirty.length, "file")} couldn't be unlocked`, [...dirtyResults, ...out.filter((o) => !o.ok).map((o) => ({ path: byId.get(o.key)?.path ?? o.key, error: o.error ?? "" }))]);
   for (const l of locks) if (gone.has(l.id)) k.sel.delete(l.path);
   await page.reloadLocks();
 }
@@ -1210,7 +1206,7 @@ function bulkPanel(sel: Item[]) {
       section(
         "Locked by you",
         mine.length,
-        [mine.some((l) => changed.has(l.path)) && h("p", { class: "small warntext" }, `${plural(mine.filter((l) => changed.has(l.path)).length, "file has", "files have")} uncommitted changes. Push before you unlock.`)],
+        [mine.some((l) => changed.has(l.path)) && h("p", { class: "small warntext" }, `${plural(mine.filter((l) => changed.has(l.path)).length, "file has", "files have")} uncommitted changes, so ${mine.filter((l) => changed.has(l.path)).length === 1 ? "it stays" : "they stay"} locked. Commit and push, or discard the changes, first.`)],
         [h("button", { class: "btn", disabled: !!k.progress, onclick: () => unlockLocks(mine) }, icon("unlock", 15), `Unlock ${mine.length}`)],
       ),
       section(
