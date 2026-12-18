@@ -38,10 +38,13 @@ const k = {
   branchFiles: null as Set<string> | null,
   branchFor: "",
   branchError: null as string | null,
-  /// Files your branch's own commits changed (not on the base branch yet), and for which state of
-  /// the branch they were read.
+  /// Files your unmerged commits change on any of your branches, files with uncommitted changes in
+  /// any worktree, for which state of the branch they were read, and why they couldn't be. Null
+  /// while unknown: then no lock counts as idle.
   committed: null as Set<string> | null,
+  uncommitted: null as Set<string> | null,
   committedFor: "",
+  committedError: null as string | null,
   /// Every branch name for the picker, whether it's open, and its search.
   branchNames: null as string[] | null,
   branchMenu: false,
@@ -92,7 +95,7 @@ export function setLockPage(hooks: typeof page) {
 }
 
 export function resetLocks() {
-  Object.assign(k, { files: null, filesError: null, ctx: null, branchFiles: null, branchFor: "", branchError: null, committed: null, committedFor: "", query: "", sel: new Set(), anchor: null, limit: ROWS, progress: null });
+  Object.assign(k, { files: null, filesError: null, ctx: null, branchFiles: null, branchFor: "", branchError: null, committed: null, uncommitted: null, committedFor: "", committedError: null, query: "", sel: new Set(), anchor: null, limit: ROWS, progress: null });
   k.token++;
   rowCache.clear();
 }
@@ -166,27 +169,39 @@ export async function loadLockData() {
   rerender();
 }
 
-/// Files your unmerged commits changed, on this branch or any other. A lock on one is in use until
-/// that branch is merged.
+/// Files your unmerged commits change, on this branch or any other, and uncommitted changes in
+/// every worktree. A lock on one is in use until that branch is merged.
 async function loadCommitted(force = false) {
   const state = page.branchState();
   if (!force && k.committedFor === state) return;
   const token = k.token;
   k.committedFor = state;
   try {
-    const files = await api.branchChanges();
+    const found = await api.branchChanges();
     if (token !== k.token || k.committedFor !== state) return;
-    k.committed = new Set(files);
-  } catch {
-    if (token === k.token && k.committedFor === state) k.committed = null;
+    k.committed = new Set(found.committed);
+    k.uncommitted = new Set(found.uncommitted);
+    k.committedError = null;
+  } catch (e) {
+    if (token !== k.token || k.committedFor !== state) return;
+    k.committed = null;
+    k.uncommitted = null;
+    k.committedError = errorText(e);
   }
   rerender();
 }
 
-/// Files you're working on: uncommitted changes, plus what your unmerged commits changed.
-function inUse(): Set<string> {
+/// Files with uncommitted changes, here or in another worktree.
+function uncommitted(): Set<string> {
   const changed = page.changed();
+  return k.uncommitted ? new Set([...changed, ...k.uncommitted]) : changed;
+}
+
+/// Files you're working on: uncommitted changes in any worktree, plus what your unmerged commits
+/// change.
+function inUse(): Set<string> {
   if (page.branchState() !== k.committedFor) loadCommitted();
+  const changed = uncommitted();
   return k.committed ? new Set([...changed, ...k.committed]) : changed;
 }
 
@@ -445,12 +460,21 @@ export async function unlockLocks(locks: FileLock[]) {
   const theirs = locks.filter((l) => !l.mine);
   if (theirs.length && !(await confirmForce(locks))) return;
   const mine = locks.filter((l) => l.mine);
-  const changed = page.changed();
+  const changed = uncommitted();
   const dirty = mine.filter((l) => changed.has(l.path));
   if (dirty.length) {
     const go = await confirmDialog(
       dirty.length === 1 ? `${fileName(dirty[0].path)} has uncommitted changes` : `${dirty.length} of these files have uncommitted changes`,
       "Once you unlock, someone else can lock and change them, and your changes may clash with theirs. Git LFS only allows it by force.\n\nCommit and push first if you want to keep your changes.",
+      "Unlock anyway",
+      true,
+    );
+    if (!go) return;
+  }
+  if (mine.length > dirty.length && !k.committed) {
+    const go = await confirmDialog(
+      k.committedError ? "Couldn't check your branches" : "Still checking your branches",
+      `${k.committedError ? `${k.committedError}\n\n` : ""}Your commits that aren't on ${baseName()} yet may still change ${mine.length === 1 ? "this file" : "these files"}. Once you unlock, someone else can change ${mine.length === 1 ? "it" : "them"} before your branch is merged, and the changes may clash.`,
       "Unlock anyway",
       true,
     );
@@ -695,8 +719,8 @@ function tags(it: Item) {
   return [
     orphan(it) && h("span", { class: "tag ghost", title: `${branch()} doesn't have this file. It may be deleted, renamed, or only exist on another branch.` }, `not on ${branch()}`),
     !it.here && !orphan(it) && h("span", { class: "tag ghost", title: "This file isn't in your checkout." }, "not here"),
-    page.changed().has(it.path)
-      ? h("span", { class: "tag changed", title: "You have uncommitted changes to this file" }, "changed")
+    uncommitted().has(it.path)
+      ? h("span", { class: "tag changed", title: "You have uncommitted changes to this file, here or in another worktree" }, "changed")
       : k.committed?.has(it.path) && h("span", { class: "tag changed", title: `Your commits on this or another branch change this file, and they aren't on ${baseName()} yet` }, "in your commits"),
   ];
 }
@@ -1167,7 +1191,7 @@ function bulkPanel(sel: Item[]) {
   const mine = locks.filter((l) => l.mine);
   const theirs = locks.filter((l) => !l.mine);
   const free = sel.filter((i) => !i.lock && i.here);
-  const changed = page.changed();
+  const changed = uncommitted();
   const section = (title: string, n: number, body: (Node | false | null | undefined | "")[], actions: (Node | false | null | undefined | "")[]) =>
     n ? h("div", { class: "bulk-section" }, h("div", { class: "row between gap-s" }, h("strong", {}, title), h("span", { class: "muted small" }, plural(n, "file"))), ...body, h("div", { class: "row gap-s wrap" }, ...actions)) : null;
   return h(
@@ -1282,6 +1306,13 @@ function overviewPanel() {
       "div",
       { class: "scroll col gap pad" },
       h("div", { class: "lock-stats" }, stat(mine.length, "yours", go("mine")), stat(locks.length - mine.length, "others'", go("others")), stat(k.files?.length ?? 0, "lockable", go("files"))),
+      k.committedError &&
+        h(
+          "div",
+          { class: "req-card warn" },
+          h("span", { class: "small" }, `Couldn't check which files your branches and worktrees change, so none of your locks count as idle. ${k.committedError}`),
+          h("div", { class: "row gap-s" }, h("button", { class: "btn small", onclick: () => loadCommitted(true) }, "Try again")),
+        ),
       theirsChanged.length > 0 &&
         h(
           "div",

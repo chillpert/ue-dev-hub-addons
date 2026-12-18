@@ -208,6 +208,14 @@ export interface LockOutcome {
   lock: FileLock | null;
 }
 
+/** What keeps your locks in use. */
+export interface BranchChanges {
+  /** Files your commits change that aren't on the base branch yet, on any of your branches. */
+  committed: string[];
+  /** Files with uncommitted changes in any worktree of the repository, this one included. */
+  uncommitted: string[];
+}
+
 export interface LockContext {
   /** Your GitHub login. */
   me: string;
@@ -291,8 +299,8 @@ export const api = {
   branchNames: () => read<string[]>("branchNames"),
   /** Every file on `branch` (the server's copy when there is one). */
   filesOn: (branch: string) => read<string[]>("filesOn", { branch }),
-  /** Files touched by the current branch's own commits that aren't on the base branch yet. */
-  branchChanges: () => read<string[]>("branchChanges"),
+  /** What keeps your locks in use. Fails rather than leave a branch or worktree out. */
+  branchChanges: () => read<BranchChanges>("branchChanges"),
   /** GitHub pictures by login, as data URLs; null for none. */
   lockAvatars: (logins: string[]) => read<Record<string, string | null>>("lockAvatars", { logins }),
   lock: (paths: string[]) => read<LockOutcome[]>("lock", { paths }),

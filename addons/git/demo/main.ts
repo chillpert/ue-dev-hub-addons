@@ -178,6 +178,8 @@ async function call(method: string, p: any): Promise<any> {
       return Object.fromEntries((p.logins as string[]).map((l) => [l, (fixture as { avatars?: Record<string, string | null> }).avatars?.[l] ?? null]));
     case "lockContext":
       return { me: ME, admin: S.admin };
+    case "branchChanges":
+      return { committed: [], uncommitted: changed.map((c) => c.path) };
     case "push":
       return fakePush();
     case "lock":
