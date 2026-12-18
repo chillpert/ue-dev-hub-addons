@@ -3131,8 +3131,7 @@ async function discard(f: FileChange) {
   const isNew = f.kind === "U" || (f.kind === "A" && !f.origPath);
   const ok = await confirmDialog(
     isNew ? `Delete ${fileName(f.path)}?` : `Discard changes to ${fileName(f.path)}?`,
-    (isNew ? `This file was never committed. It goes to ${TRASH}.` : `The file goes back to how it was in your last commit. Your version goes to ${TRASH}.`) +
-      (f.binary ? "\n\nIf Unreal Editor has this file open, close it first, or the editor may save your version again." : ""),
+    (isNew ? `This file was never committed. It goes to ${TRASH}.` : `The file goes back to how it was in the last commit. Your version goes to ${TRASH}.`),
     isNew ? "Delete" : "Discard",
     true,
   );
@@ -3148,11 +3147,9 @@ async function discardMany(files: FileChange[], where?: string) {
   if (!files.length) return;
   const isNew = (f: FileChange) => f.kind === "U" || (f.kind === "A" && !f.origPath);
   const created = files.filter(isNew).length;
-  const assets = files.some((f) => f.binary);
   const ok = await confirmDialog(
     where ? `Discard all ${plural(files.length, "change")} in ${fileName(where)}?` : `Discard ${plural(files.length, "change")}?`,
-    `Every file goes back to how it was in your last commit${created ? `, and ${plural(created, "new file")} that ${created === 1 ? "was" : "were"} never committed ${created === 1 ? "goes" : "go"} away` : ""}. Your versions go to ${TRASH}.` +
-      (assets ? "\n\nIf Unreal Editor has any of these open, close it first, or the editor may save your version again." : ""),
+    `Every file goes back to how it was in the last commit${created ? `, and ${plural(created, "new file")} that ${created === 1 ? "was" : "were"} never committed ${created === 1 ? "goes" : "go"} away` : ""}. Your versions go to ${TRASH}.`,
     where ? "Discard all" : `Discard ${files.length}`,
     true,
   );
