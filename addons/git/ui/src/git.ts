@@ -1162,7 +1162,9 @@ function head(o: GitOverview) {
       // The tabs share the row, so the files start right under it.
       tabs(),
       g.locksError && h("span", { class: "muted small", title: g.locksError }, "Couldn't check file locks"),
+      // Hubs that show the editor in their title bar don't need it said here too.
       o.editorRunning &&
+        !hubShowsEditor() &&
         h("span", { class: "editor-lock", title: "Unreal Editor has the project's files open. Staging, committing, pushing and looking around work; whatever changes files on disk is locked until you close it." }, icon("lock", 14), "Unreal Editor is open"),
     ),
     h(
@@ -3107,6 +3109,7 @@ function setStaged(paths: string[], on: boolean) {
 
 /// The hub has a Refresh of its own, in its title bar, that calls `lookForChangesGit`.
 const hubRefreshes = () => typeof hub().app.lastLookedForChanges === "function";
+const hubShowsEditor = () => typeof hub().app.editorOpen === "function";
 
 /// The hub's Refresh has looked at the server: the overview's new commits and the file locks
 /// come from there.
