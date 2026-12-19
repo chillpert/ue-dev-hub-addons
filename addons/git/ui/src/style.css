@@ -15,8 +15,8 @@
     min-height: 0;
   }
 }
-/* Like the hub's page headers: one line, the page's name and its buttons, close under the title
-   bar, and 14px to what's below (the page's own gap is 16px). */
+/* Like the hub's page headers: one line, the page's name, here with the tabs, and its buttons,
+   close under the title bar, and 14px to what's below (the page's own gap is 16px). */
 .git-head {
   display: flex;
   flex-wrap: wrap;
@@ -72,9 +72,10 @@
   border-color: #3b3e46;
   color: var(--text-2);
 }
+/* The files get nearly half: their names are what you read, and a file's own pane has room to spare. */
 .git-split {
   display: grid;
-  grid-template-columns: minmax(320px, 36%) minmax(0, 1fr);
+  grid-template-columns: minmax(320px, 46%) minmax(0, 1fr);
   gap: 16px;
   min-height: 520px;
 }
@@ -212,6 +213,32 @@
 .lock.mine {
   background: var(--accent-soft);
   color: var(--link);
+}
+/* Yours is just the icon on a file's row; its tooltip says so. */
+.lock.icon-only {
+  flex-shrink: 0;
+  padding: 3px 5px;
+}
+/* A changed file nobody has locked: an open lock, "Lock it" when you point at the row. */
+.lock.unlocked {
+  border: 0;
+  padding: 3px 5px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--warn-pill);
+  color: var(--warn-pill-text);
+}
+.lock.unlocked .on-hover {
+  display: none;
+}
+.file-row:hover .lock.unlocked,
+.tree-row:hover .lock.unlocked {
+  padding: 2px 7px;
+}
+.file-row:hover .lock.unlocked .on-hover,
+.tree-row:hover .lock.unlocked .on-hover {
+  display: inline;
 }
 .lock.theirs {
   background: var(--error-bg);
@@ -1926,4 +1953,165 @@ img.face {
 }
 .banner.c-banner {
   margin: 0 14px 14px;
+}
+
+/* ---------- The header's lock chips and their popups ---------- */
+
+.git-head .head-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 12px 20px;
+}
+.git-head .actions {
+  margin-left: auto;
+}
+.lock-alert-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.lock-alert {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  min-width: 32px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lock-alert > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.lock-alert svg {
+  flex: none;
+}
+.lock-alert.theirs {
+  background: var(--error-bg);
+  color: var(--error);
+}
+.lock-alert.unlocked {
+  background: var(--warn-pill);
+  color: var(--warn-pill-text);
+}
+.lock-alert:hover,
+.lock-alert.on {
+  border-color: currentColor;
+}
+.lock-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: min(420px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface-2);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  text-align: left;
+}
+.lock-pop-head {
+  display: flex;
+  gap: 10px;
+  padding: 14px 16px 12px;
+}
+.lock-pop-head strong {
+  display: block;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--text);
+}
+.lock-pop-head p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.lock-pop-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.lock-pop.theirs .lock-pop-icon {
+  background: var(--error-bg);
+  color: var(--error);
+}
+.lock-pop.unlocked .lock-pop-icon {
+  background: var(--warn-pill);
+  color: var(--warn-pill-text);
+}
+.lock-pop ul {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  max-height: 220px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+.lock-pop li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px;
+}
+.lock-pop li .f {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.lock-pop li .n,
+.lock-pop li .d {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lock-pop li .n {
+  font-size: 12.5px;
+  color: var(--text);
+}
+.lock-pop li .d {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.lock-pop li .who {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.lock-pop-foot {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+/* Ticked files nobody has locked, above the Commit button. */
+.commit-lock-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 8px;
+  background: var(--warn-pill);
+  color: var(--warn-pill-text);
+  font-size: 12px;
+}
+.commit-lock-note svg {
+  flex: none;
 }

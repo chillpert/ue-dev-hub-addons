@@ -840,21 +840,139 @@ function nameCell(path: string) {
   return h("span", { class: "file-name" }, h("span", { class: "n" }, fileName(path)), h("span", { class: "d" }, dirName(path)));
 }
 
-function lockBadge(path: string) {
+/// The lock on a file's row. Yours is just the icon, which leaves the name more room; someone
+/// else's says who, since that's what you need to know. With `changed`, a file nobody has locked
+/// gets a mark that locks it.
+function lockBadge(path: string, changed = false) {
   const l = lockOf(path);
-  if (!l) return null;
+  if (!l) {
+    if (!changed || g.locksError || !unlockedChanges([path]).length) return null;
+    return h(
+      "button",
+      {
+        class: "lock unlocked clickable",
+        title: "Nobody has this file locked, so someone else could change it too and one of you would lose work. Click to lock it.",
+        onclick: (e: MouseEvent) => {
+          e.stopPropagation();
+          lockFiles([path]);
+        },
+      },
+      icon("git-unlock", 12),
+      h("span", { class: "on-hover" }, "Lock it"),
+    );
+  }
   return h(
     "span",
     {
-      class: `lock ${l.mine ? "mine" : "theirs"} clickable`,
+      class: `lock ${l.mine ? "mine icon-only" : "theirs"} clickable`,
       title: `${l.mine ? "You have this file locked" : `Locked by ${nameOf(l.owner)}`}. Click to see it in Locks.`,
       onclick: (e: MouseEvent) => {
         e.stopPropagation();
         showLocks([path]);
       },
     },
-    icon(l.mine ? "lock" : "alert", 12),
-    l.mine ? "You" : nameOf(l.owner),
+    icon("lock", 12),
+    !l.mine && nameOf(l.owner),
+  );
+}
+
+// ---------- Lock alerts: the header's chips ----------
+
+/// Which chip's popup is open.
+let lockPop: "theirs" | "unlocked" | null = null;
+const closeLockPop = () => {
+  if (!lockPop) return;
+  lockPop = null;
+  rerender();
+};
+// A click anywhere else, or Esc, closes it.
+document.addEventListener("pointerdown", (e) => lockPop && !(e.target as Element).closest?.(".lock-alert-wrap") && closeLockPop(), true);
+document.addEventListener("keydown", (e) => e.key === "Escape" && closeLockPop(), true);
+
+const nFiles = (n: number) => plural(n, "file");
+
+/// Red, a closed lock and how many: files you changed that someone else has locked, which can't
+/// be committed. Amber, an open lock: files you changed that nobody has, a reminder to lock them.
+/// Each opens a popup with the files and what you can do.
+function lockAlerts(o: GitOverview): HTMLElement[] {
+  if (o.repoBusy) return [];
+  const theirs = lockedByOthers(o.files).map((f) => lockOf(f.path)!);
+  const unlocked = o.onBase ? [] : unlockedChanges(o.files.filter((f) => f.kind !== "D" && f.kind !== "C").map((f) => f.path));
+  if (lockPop === "theirs" && !theirs.length) lockPop = null;
+  if (lockPop === "unlocked" && !unlocked.length) lockPop = null;
+  const out: HTMLElement[] = [];
+  const done = (fn: () => void) => () => {
+    lockPop = null;
+    fn();
+    rerender();
+  };
+  if (theirs.length) {
+    const n = theirs.length;
+    out.push(
+      lockAlert(
+        "theirs",
+        h("span", {}, icon("lock", 14), String(n)),
+        `${nFiles(n)} you changed ${n === 1 ? "is" : "are"} locked by someone else, so you can't commit ${n === 1 ? "it" : "them"}.`,
+        `${nFiles(n)} you changed ${n === 1 ? "is" : "are"} locked by someone else`,
+        `You can't commit ${n === 1 ? "it" : "them"} while they hold the lock. Leave ${n === 1 ? "it" : "them"} unticked, discard your changes, or ask them to unlock.`,
+        theirs.map((l) => ({ path: l.path, owner: nameOf(l.owner) })),
+        [
+          h("button", { class: "btn small", onclick: done(() => showLocks(theirs.map((l) => l.path))) }, icon("lock", 14), "Show in Locks"),
+          h("button", { class: "btn small primary", onclick: done(() => copyUnlockCommands(theirs)) }, icon("copy", 14), new Set(theirs.map((l) => l.owner)).size === 1 ? "Copy unlock command" : "Copy unlock commands"),
+        ],
+      ),
+    );
+  }
+  if (unlocked.length) {
+    const n = unlocked.length;
+    out.push(
+      lockAlert(
+        "unlocked",
+        icon("git-unlock", 14),
+        `${nFiles(n)} you changed ${n === 1 ? "isn't" : "aren't"} locked. Lock ${n === 1 ? "it" : "them"} so nobody else changes ${n === 1 ? "it" : "them"} meanwhile.`,
+        `${nFiles(n)} you changed ${n === 1 ? "isn't" : "aren't"} locked`,
+        `Nobody holds a lock, so someone else could change ${n === 1 ? "it" : "them"} too and one of you would lose work.`,
+        unlocked.map((path) => ({ path })),
+        [
+          h("button", { class: "btn small", onclick: done(() => showLocks(unlocked)) }, icon("lock", 14), "Show in Locks"),
+          h("button", { class: "btn small primary", disabled: blocked(), onclick: done(() => lockFiles(unlocked)) }, icon("lock", 14), n === 1 ? "Lock it" : `Lock ${n}`),
+        ],
+      ),
+    );
+  }
+  return out;
+}
+
+function lockAlert(key: "theirs" | "unlocked", face: Node, title: string, heading: string, text: string, list: { path: string; owner?: string }[], buttons: HTMLElement[]) {
+  const open = lockPop === key;
+  return h(
+    "span",
+    { class: "lock-alert-wrap" },
+    h(
+      "button",
+      {
+        class: `lock-alert ${key} ${open ? "on" : ""}`,
+        title,
+        "aria-expanded": open ? "true" : "false",
+        onclick: () => {
+          lockPop = open ? null : key;
+          rerender();
+        },
+      },
+      face,
+    ),
+    open &&
+      h(
+        "div",
+        { class: `lock-pop ${key}`, role: "dialog", "aria-label": heading },
+        h("div", { class: "lock-pop-head" }, h("span", { class: "lock-pop-icon" }, icon(key === "theirs" ? "lock" : "git-unlock", 14)), h("div", {}, h("strong", {}, heading), h("p", {}, text))),
+        h(
+          "ul",
+          { "data-keep-scroll": `lock-pop-${key}` },
+          ...list.map((f) => h("li", { title: f.path }, h("span", { class: "f" }, h("span", { class: "n" }, fileName(f.path)), h("span", { class: "d" }, dirName(f.path))), f.owner && h("span", { class: "who" }, f.owner))),
+        ),
+        h("div", { class: "lock-pop-foot" }, ...buttons),
+      ),
   );
 }
 
@@ -1036,17 +1154,21 @@ function head(o: GitOverview) {
     { class: "git-head" },
     h(
       "div",
-      { class: "row wrap", style: "gap: 12px" },
+      { class: "row wrap head-main" },
       // Just the page's name: the hub's title bar has the branch, and the Update button says what's
       // new. An older version checked out has no branch to show there, so it's said here.
       h("h1", {}, "Git"),
       o.detached && h("span", { class: "muted small", title: "An older version is checked out" }, `${o.detached.hash} (older version)`),
+      // The tabs share the row, so the files start right under it.
+      tabs(),
+      g.locksError && h("span", { class: "muted small", title: g.locksError }, "Couldn't check file locks"),
       o.editorRunning &&
         h("span", { class: "editor-lock", title: "Unreal Editor has the project's files open. Staging, committing, pushing and looking around work; whatever changes files on disk is locked until you close it." }, icon("lock", 14), "Unreal Editor is open"),
     ),
     h(
       "div",
       { class: "actions" },
+      ...lockAlerts(o),
       // Hubs with a Refresh in their title bar look for this page too (lookForChangesGit).
       !hubRefreshes() && h("button", { class: "btn", title: "Check the server for new changes and file locks", disabled: blocked(), onclick: check }, spin("check") || icon("refresh", 16), "Refresh"),
       h(
@@ -1200,44 +1322,8 @@ function banners(o: GitOverview) {
       ),
     );
   }
-  const theirs = lockedByOthers(o.files);
-  if (theirs.length && !o.repoBusy) {
-    const owners = [...new Set(theirs.map((f) => nameOf(lockOf(f.path)!.owner)))];
-    out.push(
-      fileListBanner(
-        "locks",
-        "error",
-        theirs.length === 1 ? `${fileName(theirs[0].path)} is locked by ${owners[0]}` : `${theirs.length} files you changed are locked by ${owners.length === 1 ? owners[0] : "others"}`,
-        "You can't commit a file someone else has locked. Leave it unticked, discard your changes, or send them the unlock command.",
-        theirs.map((f) => ({ path: f.path, note: nameOf(lockOf(f.path)!.owner) })),
-        "",
-        h(
-          "div",
-          { class: "actions" },
-          h("button", { class: "btn small", onclick: () => showLocks(theirs.map((f) => f.path)) }, icon("lock", 14), "Show in Locks"),
-          h("button", { class: "btn small", onclick: () => copyUnlockCommands(theirs.map((f) => lockOf(f.path)!)) }, icon("copy", 14), owners.length === 1 ? "Copy unlock command" : "Copy unlock commands"),
-        ),
-      ),
-    );
-  }
-  const unlocked = unlockedChanges(o.files.filter((f) => f.kind !== "D" && f.kind !== "C").map((f) => f.path));
-  if (unlocked.length && !o.repoBusy && !o.onBase)
-    out.push(
-      fileListBanner(
-        "unlocked",
-        "warn",
-        unlocked.length === 1 ? `${fileName(unlocked[0])} isn't locked` : `${unlocked.length} files you changed aren't locked`,
-        "Nobody holds a lock on them, so someone else could change them too and one of you would lose work. Lock them while you work on them.",
-        unlocked.map((path) => ({ path })),
-        "",
-        h(
-          "div",
-          { class: "actions" },
-          h("button", { class: "btn small", onclick: () => lockFiles(unlocked) }, icon("lock", 14), unlocked.length === 1 ? "Lock it" : `Lock ${unlocked.length}`),
-          h("button", { class: "btn small", onclick: () => showLocks(unlocked) }, "Show in Locks"),
-        ),
-      ),
-    );
+  // Files you changed that someone else has locked, or that nobody has, are told by the chips in
+  // the header (lockAlerts), on the files' rows and in the commit box: not as banners here.
   return out;
 }
 
@@ -1370,7 +1456,7 @@ function fileParts(f: FileChange) {
 
 function fileRow(f: FileChange) {
   const { props, checkbox, trash } = fileParts(f);
-  return h("div", { class: `file-row ${isPicked(f.path) ? "on" : ""}`, ...props }, checkbox, kindBadge(f.kind), nameCell(f.path), lockBadge(f.path), trash);
+  return h("div", { class: `file-row ${isPicked(f.path) ? "on" : ""}`, ...props }, checkbox, kindBadge(f.kind), nameCell(f.path), lockBadge(f.path, f.kind !== "D" && f.kind !== "C"), trash);
 }
 
 /// A file in the tree: one line, its checkbox in the column at the left, the rest indented.
@@ -1384,7 +1470,7 @@ function treeFileRow(f: FileChange, depth: number) {
     h("span", { class: "tree-chev" }),
     kindBadge(f.kind),
     h("span", { class: "tree-name" }, fileName(f.path)),
-    lockBadge(f.path),
+    lockBadge(f.path, f.kind !== "D" && f.kind !== "C"),
     trash,
   );
 }
@@ -1617,6 +1703,20 @@ function updateCommitButton() {
   why.textContent = block ? block.text : "Your commit stays on this computer until you push.";
 }
 
+/// Ticked files nobody has locked: said where you commit, with a button to lock them.
+function commitLockNote(o: GitOverview) {
+  if (o.onBase || g.locksError) return null;
+  const loose = unlockedChanges(staged().filter((f) => f.kind !== "D").map((f) => f.path));
+  if (!loose.length) return null;
+  return h(
+    "div",
+    { class: "commit-lock-note", title: "Nobody holds a lock on them, so someone else could change them too and one of you would lose work." },
+    icon("git-unlock", 14),
+    h("span", { class: "grow min0 ellipsis" }, loose.length === 1 ? `${fileName(loose[0])} isn't locked` : `${loose.length} ticked files aren't locked`),
+    h("button", { class: "btn small", disabled: blocked(), onclick: () => lockFiles(loose) }, loose.length === 1 ? "Lock it" : "Lock them"),
+  );
+}
+
 function commitBox(o: GitOverview) {
   const n = staged().length;
   const block = commitBlocker();
@@ -1649,6 +1749,7 @@ function commitBox(o: GitOverview) {
       },
       g.body,
     ),
+    commitLockNote(o),
     h("button", { id: "commit-btn", class: "btn primary block", disabled: !!block || blocked(), onclick: commit }, g.working === "commit" ? h("span", { class: "spinner small" }) : icon("check", 16), n ? `Commit ${plural(n, "file")} to ${o.branch}` : "Commit"),
     h("p", { id: "commit-why", class: `why ${block?.warn ? "warn" : ""}` }, block ? block.text : "Your commit stays on this computer until you push."),
   );
@@ -2907,7 +3008,6 @@ export function gitScreen() {
     undoBar(),
     stepOutput(),
     workingOverlay(),
-    h("div", { class: "row between wrap" }, tabs(), g.locksError && h("span", { class: "muted small", title: g.locksError }, "Couldn't check file locks")),
     tab(o),
   );
 }
