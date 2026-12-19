@@ -1,7 +1,7 @@
 // The Git addon's page, as the hub loads it.
 import type { Activate } from "ue-dev-hub-addon-api";
 import { setHub } from "./api";
-import { enterGit, gitBranchMenu, gitScreen, listenToLog, prefetchGit, projectChangedGit, resetGit } from "./git";
+import { enterGit, gitBranchMenu, gitScreen, listenToLog, lookForChangesGit, prefetchGit, projectChangedGit, resetGit } from "./git";
 import { prSettingsView } from "./prs";
 import "./style.css";
 
@@ -21,6 +21,7 @@ const activate: Activate = (hub) => {
     pages: { git: { render: gitScreen, enter: enterGit, reset: resetGit } },
     settings: { render: prSettingsView },
     projectChanged: projectChangedGit,
+    lookForChanges: lookForChangesGit,
     branchMenu: gitBranchMenu,
   };
 };

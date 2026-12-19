@@ -1037,17 +1037,18 @@ function head(o: GitOverview) {
     h(
       "div",
       { class: "row wrap", style: "gap: 12px" },
+      // Just the page's name: the hub's title bar has the branch, and the Update button says what's
+      // new. An older version checked out has no branch to show there, so it's said here.
       h("h1", {}, "Git"),
-      // Switching and making branches is in the hub's branch list, under the project name.
-      h("span", { class: "branch-name", title: o.detached ? "An older version is checked out" : "The branch this folder is on" }, icon("branch", 16), h("span", { class: "mono" }, o.detached ? `${o.detached.hash} (older version)` : o.branch)),
+      o.detached && h("span", { class: "muted small", title: "An older version is checked out" }, `${o.detached.hash} (older version)`),
       o.editorRunning &&
         h("span", { class: "editor-lock", title: "Unreal Editor has the project's files open. Staging, committing, pushing and looking around work; whatever changes files on disk is locked until you close it." }, icon("lock", 14), "Unreal Editor is open"),
-      h("span", { class: "muted small" }, o.incoming ? `${plural(o.incoming, "new change")} on ${o.baseBranch}` : `Up to date with ${o.baseBranch}`),
     ),
     h(
       "div",
       { class: "actions" },
-      h("button", { class: "btn", title: "Check the server for new changes and file locks", disabled: blocked(), onclick: check }, spin("check") || icon("refresh", 16), "Refresh"),
+      // Hubs with a Refresh in their title bar look for this page too (lookForChangesGit).
+      !hubRefreshes() && h("button", { class: "btn", title: "Check the server for new changes and file locks", disabled: blocked(), onclick: check }, spin("check") || icon("refresh", 16), "Refresh"),
       h(
         "button",
         { class: `btn ${news && !pullBlock ? "primary" : ""}`, disabled: blocked() || !news || !!pullBlock, title: pullBlock ?? pullTitle, onclick: update },
@@ -3002,6 +3003,16 @@ function setStaged(paths: string[], on: boolean) {
     .then(() => {
       if (--stagePending === 0 && token === g.token) return loadGit();
     });
+}
+
+/// The hub has a Refresh of its own, in its title bar, that calls `lookForChangesGit`.
+const hubRefreshes = () => typeof hub().app.lastLookedForChanges === "function";
+
+/// The hub's Refresh has looked at the server: the overview's new commits and the file locks
+/// come from there.
+export async function lookForChangesGit() {
+  if (g.working) return;
+  await Promise.all([loadLocks(), loadGit()]);
 }
 
 async function check() {

@@ -15,12 +15,17 @@
     min-height: 0;
   }
 }
+/* Like the hub's page headers: one line, the page's name and its buttons, close under the title
+   bar, and 14px to what's below (the page's own gap is 16px). */
 .git-head {
   display: flex;
   flex-wrap: wrap;
+  flex-shrink: 0;
   gap: 12px;
   align-items: center;
   justify-content: space-between;
+  min-height: 36px;
+  margin-bottom: -2px;
 }
 .branch-name {
   display: inline-flex;
