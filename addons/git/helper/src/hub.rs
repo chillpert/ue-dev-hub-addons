@@ -264,6 +264,13 @@ pub mod git {
         project.host(host::FOREIGN_SERVER_COMMITS, json!({ "branch": branch, "server": server }))
     }
 
+    /// How the server's version of the branch relates to the one here when one is a rebased version
+    /// of the other. None when it isn't, when it's unclear which is newer, and on hubs that don't
+    /// offer this yet: then the server's commits count as someone else's, as before.
+    pub fn other_version(project: &Project, branch: &str, server: &str) -> Option<OtherVersion> {
+        project.host::<Option<OtherVersion>>(host::OTHER_VERSION, json!({ "branch": branch, "server": server })).ok().flatten()
+    }
+
     pub fn update_submodules(_log: &Log, project: &Project) -> Vec<String> {
         project.host(host::UPDATE_SUBMODULES, Value::Null).unwrap_or_else(|e| vec![e])
     }
@@ -274,6 +281,44 @@ pub mod git {
 
     pub fn check_updates(_log: &Log, project: &Project) -> Result<Value, String> {
         project.host(host::CHECK_UPDATES, Value::Null)
+    }
+
+    /// The hub's answer to `otherVersion`. Lists are newest first.
+    #[derive(Serialize, Deserialize, Clone, Debug)]
+    #[serde(rename_all = "camelCase")]
+    pub struct OtherVersion {
+        /// "here" or "server".
+        pub newer: String,
+        /// Who made the newer version. Empty when that isn't known.
+        pub by: String,
+        pub by_you: bool,
+        pub shared: Vec<SharedCommit>,
+        /// Commits only the server has.
+        pub server_only: Vec<Commit>,
+        pub server_ids: Vec<String>,
+        /// Never pushed. Only when the server's version is newer.
+        pub here_only: Vec<Commit>,
+        /// Taken out of the newer version, or squashed there.
+        pub left_out: Vec<Commit>,
+        /// The commit `here_only` starts after.
+        pub keep_after: String,
+        /// The server's commit this is about, filled in here.
+        #[serde(default)]
+        pub server: String,
+    }
+
+    impl OtherVersion {
+        pub fn newer_here(&self) -> bool {
+            self.newer == "here"
+        }
+    }
+
+    #[derive(Serialize, Deserialize, Clone, Debug)]
+    pub struct SharedCommit {
+        #[serde(flatten)]
+        pub commit: Commit,
+        /// Its contents differ between the two versions.
+        pub changed: bool,
     }
 
     #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -372,6 +417,40 @@ fn test_host(root: &Path, base: &str, name: &str, params: Value) -> Result<Value
             let server = params["server"].as_str().unwrap_or_default();
             let out = git(&["rev-list", "--count", server, "--not", "HEAD", &format!("--glob={backups}*")])?;
             Ok(json!(out.stdout.trim().parse::<usize>().unwrap_or(0)))
+        }
+        host::OTHER_VERSION => {
+            // Enough of the hub's: matches commits by author, date and message, and the side whose
+            // copies were made later is the newer one.
+            let server = params["server"].as_str().unwrap_or_default();
+            let bases = format!("^refs/remotes/origin/{base}");
+            let rows = |from: &str, not: &str| -> Result<Vec<Vec<String>>, String> {
+                let out = git(&["log", "--no-merges", "--format=%H%x1f%an %at %s%x1f%ct%x1f%h%x1f%an%x1f%ae%x1f%ar%x1f%s", from, &format!("^{not}"), &bases])?;
+                Ok(out.stdout.lines().map(|l| l.split('\u{1f}').map(str::to_string).collect()).collect())
+            };
+            let (theirs, mine) = (rows(server, "HEAD")?, rows("HEAD", server)?);
+            let commit = |r: &Vec<String>| json!({ "hash": r[3], "author": r[4], "email": r[5], "when": r[6], "subject": r[7] });
+            let pair = |r: &Vec<String>, others: &[Vec<String>]| others.iter().find(|o| o[1] == r[1]).map(|o| o[2].clone());
+            let Some((r, other)) = theirs.iter().find_map(|r| pair(r, &mine).map(|o| (r, o))) else { return Ok(Value::Null) };
+            let here = other > r[2];
+            let only = |rows: &[Vec<String>], others: &[Vec<String>]| rows.iter().filter(|r| pair(r, others).is_none()).cloned().collect::<Vec<_>>();
+            let (server_only, here_only) = (only(&theirs, &mine), if here { vec![] } else { only(&mine, &theirs) });
+            let shared: Vec<Value> = theirs
+                .iter()
+                .filter(|r| pair(r, &mine).is_some())
+                .map(|r| {
+                    let mut c = commit(r);
+                    c["changed"] = json!(false);
+                    c
+                })
+                .collect();
+            Ok(json!({
+                "newer": if here { "here" } else { "server" }, "by": "Mate", "byYou": here, "shared": shared,
+                "serverOnly": server_only.iter().map(commit).collect::<Vec<_>>(),
+                "serverIds": server_only.iter().map(|r| r[0].clone()).collect::<Vec<_>>(),
+                "hereOnly": here_only.iter().map(commit).collect::<Vec<_>>(), "leftOut": [],
+                "keepAfter": git(&["rev-parse", &format!("HEAD~{}", here_only.len())])?.stdout,
+                "blockedReason": null,
+            }))
         }
         host::UPDATE_SUBMODULES => {
             let _ = git(&["submodule", "update", "--init", "--recursive"]);

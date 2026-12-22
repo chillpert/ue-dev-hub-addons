@@ -385,6 +385,27 @@ fn point_refs(project: &Project, dir: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Saves the server's version of `branch` (its commit `server`) as a restore point.
+pub(crate) fn save_server_point(log: &Log, project: &Project, branch: &str, server: &str) -> Result<String, String> {
+    migrate_points(log, project, branch);
+    let dir = backup_dir(branch);
+    let now = chrono::Local::now();
+    let name = format!("{dir}{}-server", now.format("%Y%m%d-%H%M%S%3f"));
+    run_ok(log, project, &["update-ref", &name, server], "Couldn't save the server's version, so nothing was pushed.")?;
+    let mut labels = read_labels(project);
+    labels.0.insert(name.clone(), ("The server's version, before yours replaced it".into(), now.timestamp()));
+    prune(log, project, branch, &dir, &mut labels);
+    write_labels(project, &labels);
+    Ok(name)
+}
+
+pub(crate) fn forget_point(log: &Log, project: &Project, point: &str) {
+    let _ = run(log, project, &["update-ref", "-d", point]);
+    let mut labels = read_labels(project);
+    labels.0.remove(point);
+    write_labels(project, &labels);
+}
+
 /// Whether `point` holds commits that are on the server's copy of `branch` but not here. Those
 /// backups are how Push and Update tell your own earlier commits from a teammate's, so they're
 /// never pruned while that's so.
@@ -851,12 +872,13 @@ pub fn resolve_interrupted(log: &Log, project: &Project, go_back: bool) -> Resul
 /// from before a change: then Push replaces them.
 #[cfg(test)]
 pub fn replaces_on_server(project: &Project) -> bool {
-    matches!(server_state(project), Some((gone, 0)) if gone > 0)
+    matches!(server_state(project), Some((gone, 0, _)) if gone > 0)
 }
 
 /// Commits on the server's copy of this branch that aren't here: all of them, and how many of
-/// those aren't yours from before a change (a teammate's, or pushed from another computer).
-pub fn server_state(project: &Project) -> Option<(usize, usize)> {
+/// those aren't yours from before a change (a teammate's, or pushed from another computer). When
+/// that's because one side is a rebased version of the other, how the two relate.
+pub fn server_state(project: &Project) -> Option<(usize, usize, Option<git::OtherVersion>)> {
     let branch = current_branch(project).ok()?;
     let remote = remote_ref(&branch);
     if !ref_exists(project, &remote) {
@@ -864,16 +886,24 @@ pub fn server_state(project: &Project) -> Option<(usize, usize)> {
     }
     let gone = read(project, &["rev-list", "--count", &remote, "^HEAD", "--"]).ok().and_then(|o| o.stdout.trim().parse::<usize>().ok()).unwrap_or(0);
     if gone == 0 {
-        return Some((0, 0));
+        return Some((0, 0, None));
     }
     let server = read_ok(project, &["rev-parse", "--verify", &remote], "").unwrap_or_default();
-    Some((gone, git::foreign_server_commits(&Log::default(), project, &branch, server.trim()).unwrap_or(gone)))
+    let foreign = git::foreign_server_commits(&Log::default(), project, &branch, server.trim()).unwrap_or(gone);
+    let version = if foreign > 0 { git::other_version(project, &branch, server.trim()) } else { None };
+    Some((gone, foreign, version.map(|v| git::OtherVersion { server: server.trim().to_string(), ..v })))
 }
 
 /// Brings in commits that are on the server's copy of your branch but not here, from a teammate
 /// or another computer: your own commits are put on top of the server's, so nothing of anyone's
 /// is dropped or overwritten. A restore point is saved first. Returns its id.
-pub fn get_server_commits(log: &Log, project: &Project) -> Result<String, String> {
+///
+/// When the branch was rebased on the server, only your commits that were never pushed go on top:
+/// the others are in the new version already. When it was rebased here, it's the other way round:
+/// the server's commits that your version doesn't have go on top of yours.
+///
+/// `expect`: the server's commit the person was shown, when they were asked first.
+pub fn get_server_commits(log: &Log, project: &Project, expect: Option<&str>) -> Result<String, String> {
     if let Some(i) = interrupted(project) {
         return Err(format!("An earlier step didn't finish ({}). Go back or keep it first; see the bar at the top.", i.label.trim_start_matches("Before ")));
     }
@@ -885,9 +915,24 @@ pub fn get_server_commits(log: &Log, project: &Project) -> Result<String, String
     }
     let remote = remote_ref(&branch);
     run_ok(log, project, &["fetch", "origin", &format!("+refs/heads/{branch}:{remote}")], "Couldn't get your branch from the server. Check your connection and try again.")?;
+    // A branch rebased on the server sits on the newest base branch: without that, the base
+    // branch's commits would look like the branch's own.
+    let _ = run(log, project, &["fetch", "origin", &format!("+refs/heads/{base}:{}", remote_ref(&base))]);
     let server = read_ok(project, &["rev-parse", "--verify", &remote], "Couldn't read your branch on the server.")?.trim().to_string();
     if read(project, &["merge-base", "--is-ancestor", &server, "HEAD"]).is_ok_and(|o| o.ok) {
         return Err("Everything on the server is here already.".into());
+    }
+    if expect.is_some_and(|e| e != server) {
+        return Err("Your branch on the server changed since you looked, so nothing was changed. Look again, then update.".into());
+    }
+    let foreign = git::foreign_server_commits(log, project, &branch, &server)?;
+    let version = if foreign > 0 { git::other_version(project, &branch, &server) } else { None };
+    // Agreed to a new version of the branch, and it isn't one anymore (something changed here).
+    if expect.is_some() && version.is_none() {
+        return Err("Your branch changed since you looked, so nothing was changed. Look again, then update.".into());
+    }
+    if version.as_ref().is_some_and(|v| v.newer_here() && v.server_ids.is_empty()) {
+        return Err("You rebased this branch, and everything on the server is in your version. Push replaces the server's.".into());
     }
     ensure_editor_closed(project, "get the commits from the server")?;
     crate::gitui::lfs_prefetch(log, project, &server, "the commits from the server")?;
@@ -901,8 +946,14 @@ pub fn get_server_commits(log: &Log, project: &Project) -> Result<String, String
         // Your commits are the ones not on the base branch (after an update, its new commits
         // aren't yours to replay). Copies of commits the server has already turn empty, and Git
         // leaves them out.
+        if let Some(v) = version.as_ref().filter(|v| v.newer_here()) {
+            let head = read_ok(project, &["rev-parse", "HEAD"], "Couldn't read your branch.")?.trim().to_string();
+            let own = Own { branch: branch.clone(), commits: vec![head.clone()], base: head };
+            let todo: String = v.server_ids.iter().rev().map(|c| format!("pick {c}\n")).collect();
+            return replay(log, project, &own, &todo, false);
+        }
         let mine = base_ref(project);
-        let upstream = if ref_exists(project, &mine) { mine } else { read_ok(project, &["merge-base", "HEAD", &server], "Couldn't compare your branch with the server.")?.trim().to_string() };
+        let upstream = if let Some(v) = &version { v.keep_after.clone() } else if ref_exists(project, &mine) { mine } else { read_ok(project, &["merge-base", "HEAD", &server], "Couldn't compare your branch with the server.")?.trim().to_string() };
         let out = run(log, project, &["-c", "rebase.updateRefs=false", "rebase", "--autostash", "--no-fork-point", "--onto", &server, &upstream])?;
         if !out.ok {
             if git_dir(project).is_ok_and(|d| d.join("rebase-merge").exists() || d.join("rebase-apply").exists()) {
@@ -1212,9 +1263,9 @@ mod tests {
         write(&work, "Notes.txt", b"uncommitted\n");
         sh(&work, &["fetch", "-q", "origin"]);
         assert!(push(&log, &p).unwrap_err().contains("Update first"));
-        assert_eq!(server_state(&p), Some((1, 1)));
+        assert_eq!(server_state(&p).map(|s| (s.0, s.1, s.2.is_none())), Some((1, 1, true)));
 
-        let point = get_server_commits(&log, &p).unwrap();
+        let point = get_server_commits(&log, &p, None).unwrap();
         // The teammate's commit is in the branch, unchanged, with yours on top.
         assert!(sh(&work, &["merge-base", "--is-ancestor", &theirs, "HEAD"]).is_empty());
         assert_eq!(subjects(&p)[..2], ["Change D.txt", "Teammate's work"]);
@@ -1223,7 +1274,83 @@ mod tests {
         assert!(interrupted(&p).is_none());
         push(&log, &p).unwrap();
         assert_eq!(sh(&work, &["rev-parse", "HEAD"]), sh(&work, &["rev-parse", "origin/feat/x"]));
-        assert!(get_server_commits(&log, &p).unwrap_err().contains("here already"));
+        assert!(get_server_commits(&log, &p, None).unwrap_err().contains("here already"));
+    }
+
+    /// Rebases onto develop like another program would, with copies that are clearly newer.
+    fn rebase_elsewhere(dir: &std::path::Path) {
+        sh(dir, &["fetch", "-q", "origin"]);
+        let out = std::process::Command::new("git").args(["rebase", "-q", "--no-fork-point", "origin/develop"]).current_dir(dir).env("GIT_COMMITTER_DATE", "2099-01-01T00:00:00Z").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn a_branch_rebased_here_replaces_the_servers_only_when_asked() {
+        let (work, p, log) = three("rw-here");
+        push(&log, &p).unwrap();
+        let old = sh(&work, &["rev-parse", "HEAD"]);
+        teammate_develop(&work);
+        rebase_elsewhere(&work);
+        let v = server_state(&p).unwrap().2.unwrap();
+        assert!(v.newer_here() && v.server_only.is_empty());
+        assert_eq!(v.server, old);
+        assert!(push(&log, &p).unwrap_err().contains("Push and replace"));
+        assert!(get_server_commits(&log, &p, None).unwrap_err().contains("your version"));
+        assert_eq!(sh(&work, &["ls-remote", "origin", "refs/heads/feat/x"]).split('\t').next(), Some(old.as_str()));
+
+        assert!(crate::gitui::push_and_replace(&log, &p, &sh(&work, &["rev-parse", "HEAD"])).is_err(), "not the commit that was shown");
+        crate::gitui::push_and_replace(&log, &p, &old).unwrap();
+        assert_eq!(sh(&work, &["rev-parse", "HEAD"]), sh(&work, &["rev-parse", "origin/feat/x"]));
+        // What the server had can be brought back.
+        let point = restore_points(&p).unwrap().into_iter().find(|r| r.label.starts_with("The server's version")).unwrap();
+        assert_eq!(sh(&work, &["rev-parse", &point.id]), old);
+        assert!(server_state(&p).unwrap().2.is_none());
+    }
+
+    #[test]
+    fn a_teammates_commit_on_the_old_version_goes_on_top_of_the_rebased_one() {
+        let (work, p, log) = three("rw-here-mate");
+        push(&log, &p).unwrap();
+        let other = mate(&work);
+        teammate_develop(&work);
+        rebase_elsewhere(&work);
+        write(&other, "Mate.txt", b"mine\n");
+        sh(&other, &["add", "-A"]);
+        sh(&other, &["commit", "-qm", "Teammate's work"]);
+        sh(&other, &["push", "-q", "origin", "feat/x"]);
+        sh(&work, &["fetch", "-q", "origin"]);
+        let before = sh(&work, &["rev-parse", "HEAD"]);
+        assert!(push(&log, &p).unwrap_err().contains("Update first"));
+        write(&work, "Notes.txt", b"uncommitted\n");
+        get_server_commits(&log, &p, None).unwrap();
+        assert_eq!(subjects(&p)[0], "Teammate's work");
+        assert_eq!(sh(&work, &["rev-parse", "HEAD^"]), before);
+        assert_eq!(sh(&work, &["log", "-1", "--format=%an"]), "Mate");
+        assert!(work.join("Notes.txt").is_file() && interrupted(&p).is_none());
+    }
+
+    #[test]
+    fn a_branch_rebased_on_the_server_only_gets_your_unpushed_commits_on_top() {
+        let (work, p, log) = three("rw-server");
+        push(&log, &p).unwrap();
+        let other = mate(&work);
+        teammate_develop(&work);
+        rebase_elsewhere(&other);
+        sh(&other, &["push", "-q", "--force", "origin", "feat/x"]);
+        commit_file(&log, &p, "D.txt", b"d\n");
+        sh(&work, &["fetch", "-q", "origin"]);
+        let old = sh(&work, &["rev-parse", "HEAD"]);
+        let server = sh(&other, &["rev-parse", "HEAD"]);
+        let v = server_state(&p).unwrap().2.unwrap();
+        assert!(!v.newer_here());
+        assert!(push(&log, &p).is_err());
+        assert!(crate::gitui::push_and_replace(&log, &p, &server).is_err(), "never puts the old version back");
+        assert!(get_server_commits(&log, &p, Some(&old)).is_err(), "not the commit that was shown");
+        let point = get_server_commits(&log, &p, Some(&server)).unwrap();
+        assert_eq!(sh(&work, &["rev-parse", "HEAD^"]), server);
+        assert_eq!(subjects(&p)[0], "Change D.txt");
+        assert_eq!(sh(&work, &["rev-parse", &point]), old);
+        push(&log, &p).unwrap();
     }
 
     #[test]
@@ -1237,7 +1364,7 @@ mod tests {
         sh(&other, &["push", "-q", "origin", "feat/x"]);
         commit_file(&log, &p, "C.txt", b"mine\n");
         let head = sh(&work, &["rev-parse", "HEAD"]);
-        assert!(get_server_commits(&log, &p).unwrap_err().contains("Nothing changed"));
+        assert!(get_server_commits(&log, &p, None).unwrap_err().contains("Nothing changed"));
         assert_eq!(sh(&work, &["rev-parse", "HEAD"]), head);
         assert!(git::repo_busy(&p).is_none() && interrupted(&p).is_none());
     }

@@ -1,6 +1,6 @@
 // The Git page: commit, push, update, branches, stashes and history, with the team's rules built in.
 import type { MenuEntry } from "ue-dev-hub-addon-api";
-import { api, type ChangedPath, type Commit, type CommitDetails, type Diff, type FileChange, type FileLock, type GitHistory, type GitOverview, type LogEntry, type PushPlan, type RestorePoint, type Stash, type UpdateInfo } from "./api";
+import { api, type BranchVersion, type ChangedPath, type Commit, type CommitDetails, type Diff, type FileChange, type FileLock, type GitHistory, type GitOverview, type LogEntry, type PushPlan, type RestorePoint, type Stash, type UpdateInfo } from "./api";
 import { avatar, busy as hubBusy, busyLabel, confirmDialog, errorText, h, icon, loadAvatars, modal, plural, rerender, toast } from "./host";
 import { hub, ownStepsRunning } from "./api";
 import { copyUnlockCommands, loadLockData, lockBadgeCount, lockEntries, locksTab, nameOf, resetLocks, setLockPage, showLocks, unlockedChanges, lockFiles } from "./locks";
@@ -1143,11 +1143,17 @@ function head(o: GitOverview) {
   const spin = (k: string) => g.working === k && h("span", { class: "spinner small" });
   // Update gets two things: commits the server has on this branch (a teammate's, or yours from
   // another computer), and the new changes on the base branch.
-  const theirs = o.interrupted ? 0 : o.serverOnly;
+  // After a rebase outside this page, the other version's commits aren't all new ones.
+  const v = o.interrupted ? null : o.version;
+  const newVersion = v?.newer === "server";
+  const rebasedHere = v?.newer === "here";
+  const theirs = o.interrupted ? 0 : v ? v.serverOnly.length : o.serverOnly;
   const mergeOnly = o.strategy !== "rebase" && !o.fastForward ? "This project updates by merging. Update from the Launch page." : null;
-  const news = theirs + (mergeOnly ? 0 : o.incoming);
+  // With a new version to get, what's new on the base branch comes after it.
+  const incoming = newVersion ? 0 : o.incoming;
+  const news = theirs + (newVersion ? 1 : 0) + (mergeOnly ? 0 : incoming);
   const pullBlock = o.repoBusy ?? (o.detached ? "You're looking at an older version. Go back to your branch first." : null) ?? (o.editorRunning ? "Unreal Editor is open. Close it before you update." : news ? null : o.incoming ? mergeOnly : null);
-  const pullTitle = theirs ? `Get ${plural(theirs, "commit")} the server has on ${o.branch}${o.incoming && !mergeOnly ? `, and the new changes from ${o.baseBranch}` : ""}` : o.incoming ? `Get the new changes from ${o.baseBranch}` : `Up to date with ${o.baseBranch}`;
+  const pullTitle = newVersion ? `Get the new version of ${o.branch}` : theirs ? `Get ${plural(theirs, "commit")} the server has on ${o.branch}${o.incoming && !mergeOnly ? `, and the new changes from ${o.baseBranch}` : ""}` : o.incoming ? `Get the new changes from ${o.baseBranch}` : `Up to date with ${o.baseBranch}`;
   const canPush = !o.onBase && o.pushPolicy !== "never" && !o.detached;
   return h(
     "header",
@@ -1175,23 +1181,23 @@ function head(o: GitOverview) {
       !hubRefreshes() && h("button", { class: "btn", title: "Check the server for new changes and file locks", disabled: blocked(), onclick: check }, spin("check") || icon("refresh", 16), "Refresh"),
       h(
         "button",
-        { class: `btn ${news && !pullBlock ? "primary" : ""}`, disabled: blocked() || !news || !!pullBlock, title: pullBlock ?? pullTitle, onclick: update },
+        { class: `btn ${news && !pullBlock && !(rebasedHere && !theirs) ? "primary" : ""}`, disabled: blocked() || !news || !!pullBlock, title: pullBlock ?? pullTitle, onclick: update },
         spin("pull") || spin("restore") || icon("download", 16),
-        theirs || o.incoming ? "Update" : "Up to date",
-        (theirs || o.incoming) > 0 && h("span", { class: "count" }, theirs + o.incoming),
+        newVersion || theirs || incoming ? "Update" : "Up to date",
+        theirs + incoming > 0 && h("span", { class: "count" }, theirs + incoming),
       ),
       canPush &&
         h(
           "button",
           {
-            class: `btn ${o.ahead && !o.incoming && !theirs ? "primary" : ""}`,
-            disabled: blocked() || (o.onServer && !o.ahead),
-            title: !o.onServer ? "Put this branch on the server for the first time" : o.ahead ? `Send ${plural(o.ahead, "commit")} to the server` : "Nothing to push",
+            class: `btn ${!newVersion && o.ahead && !theirs && (!o.incoming || rebasedHere) ? "primary" : ""}`,
+            disabled: blocked() || newVersion || (o.onServer && !o.ahead),
+            title: newVersion ? "Get the new version from the server first" : !o.onServer ? "Put this branch on the server for the first time" : o.ahead ? `Send ${plural(o.ahead, "commit")} to the server` : "Nothing to push",
             onclick: push,
           },
           spin("push") || icon("upload", 16),
-          !o.onServer ? "Publish branch" : o.replacesOnServer ? "Push and replace" : "Push",
-          o.ahead > 0 && h("span", { class: "count" }, o.ahead),
+          !o.onServer ? "Publish branch" : o.replacesOnServer || rebasedHere ? "Push and replace" : "Push",
+          (newVersion ? v.hereOnly.length : o.ahead) > 0 && h("span", { class: "count" }, newVersion ? v.hereOnly.length : o.ahead),
         ),
       prHeaderButton(o),
     ),
@@ -1286,7 +1292,8 @@ function banners(o: GitOverview) {
       ),
     );
   // A note, not a warning: Update in the header gets them.
-  if (o.serverOnly > 0 && !o.interrupted)
+  if (o.version && !o.interrupted) out.push(versionBanner(o, o.version));
+  else if (o.serverOnly > 0 && !o.interrupted)
     out.push(h("div", { class: "banner note" }, h("strong", {}, `The server has ${plural(o.serverOnly, "commit")} on ${o.branch} that ${o.serverOnly === 1 ? "isn't" : "aren't"} here.`), h("span", { class: "muted" }, "Update gets them.")));
   if (o.replacesOnServer && !o.interrupted)
     out.push(
@@ -2462,7 +2469,7 @@ async function pushUpTo(c: LogEntry) {
           { class: "card" },
           h("h2", {}, "Can't push up to here"),
           h("p", {}, `${o.branch} on the server has ${plural(plan!.foreign, "commit")} that ${plan!.foreign === 1 ? "isn't" : "aren't"} on this computer, probably from a teammate or another computer. Pushing would take ${plan!.foreign === 1 ? "it" : "them"} off the server, so it's blocked.`),
-          h("p", { class: "muted small" }, "Update first to get them, or ask whoever pushed them."),
+          h("p", { class: "muted small" }, o.version?.newer === "here" ? "They're from before you rebased the branch. Use Push and replace at the top of the page." : "Update first to get them, or ask whoever pushed them."),
           h("div", { class: "actions end" }, h("button", { class: "btn", onclick: () => close(null) }, "Close")),
         ),
       null,
@@ -3046,19 +3053,133 @@ export function enterGit() {
 
 // ---------- Actions ----------
 
+// ---------- A branch rebased outside this page ----------
+
+const rebasedBy = (v: BranchVersion) => (v.byYou ? "You rebased" : v.by ? `${v.by} rebased` : "Someone rebased");
+
+function versionBanner(o: GitOverview, v: BranchVersion) {
+  const [tone, title, text] =
+    v.newer === "server"
+      ? ["note", `${rebasedBy(v)} ${o.branch}${v.byYou ? " on another computer" : ""}.`, "You have the version from before. Update gets the new one."]
+      : v.serverOnly.length
+        ? ["warn", `You rebased ${o.branch}, and the server has ${plural(v.serverOnly.length, "commit")} your version doesn't.`, `Update puts ${v.serverOnly.length === 1 ? "it" : "them"} on top of yours. Then you can push.`]
+        : ["note", `You rebased ${o.branch}. The server still has the version from before.`, o.pushPolicy === "never" ? "" : "Push replaces it."];
+  return h("div", { class: `banner ${tone}` }, h("strong", {}, title), h("span", { class: "muted" }, text));
+}
+
+function commitLines(commits: (Commit & { changed?: boolean })[]) {
+  return h(
+    "ul",
+    { class: "version-commits" },
+    ...commits.map((c) =>
+      h(
+        "li",
+        {},
+        h("span", { class: "grow ellipsis", title: c.subject }, c.subject),
+        c.changed && h("span", { class: "version-changed", title: "Its contents are different in your version, for example because the rebase solved a conflict" }, "changed"),
+        h("span", { class: "muted small nowrap" }, c.author),
+      ),
+    ),
+  );
+}
+
+const leftOutLines = (v: BranchVersion, text: string) => v.leftOut.length > 0 && [h("p", { class: "muted small" }, text), commitLines(v.leftOut)];
+
+/// Says what the server's new version of the branch brings, and asks.
+function askForNewVersion(o: GitOverview, v: BranchVersion): Promise<boolean> {
+  const own = v.hereOnly.length;
+  const more = v.serverOnly.length;
+  return modal<boolean>(
+    (close) =>
+      h(
+        "div",
+        { class: "card wide" },
+        h("h2", {}, `New version of ${o.branch}`),
+        h("p", {}, `${rebasedBy(v)} this branch${v.byYou ? " on another computer" : ""}. You have the version from before. The new one has the same ${plural(v.shared.length, "commit")}${more ? ` and ${more} new:` : "."}`),
+        more > 0 && commitLines(v.serverOnly),
+        own > 0 && [h("p", { class: "muted small" }, "Yours, not on the server yet:"), commitLines(v.hereOnly)],
+        leftOutLines(v, "Taken out of the new version, or combined with another commit:"),
+        h(
+          "ul",
+          { class: "facts small" },
+          own > 0 && h("li", {}, `Your ${plural(own, "commit")} that ${own === 1 ? "isn't" : "aren't"} on the server yet ${own === 1 ? "goes" : "go"} on top of it.`),
+          o.files.length > 0 && h("li", {}, "Your uncommitted changes are set aside and put back afterwards."),
+          h("li", {}, "Your old version stays on this computer as a restore point."),
+        ),
+        h("div", { class: "actions end" }, h("button", { class: "btn", onclick: () => close(false) }, "Cancel"), h("button", { class: "btn primary", onclick: () => close(true) }, icon("download", 16), "Update")),
+      ),
+    false,
+  );
+}
+
+/// Shows what pushing the version rebased here takes off the server, and asks. When the server
+/// has commits this version doesn't, getting those first is the way to go.
+function askToReplace(o: GitOverview, v: BranchVersion): Promise<"push" | "update" | null> {
+  const lost = v.serverOnly.length;
+  const changed = v.shared.filter((c) => c.changed).length;
+  const cancel = (close: (x: null) => void) => h("button", { class: "btn", onclick: () => close(null) }, "Cancel");
+  if (lost)
+    return modal<"push" | "update" | null>(
+      (close) =>
+        h(
+          "div",
+          { class: "card wide" },
+          h("h2", {}, `${plural(lost, "commit")} would be lost`),
+          h("p", {}, `${lost === 1 ? "This is" : "These are"} on the server's ${o.branch}, but not in your rebased version:`),
+          commitLines(v.serverOnly),
+          h("p", { class: "muted small" }, `Update puts ${lost === 1 ? "it" : "them"} on top of your version. If you replace anyway, the server's version stays on this computer as a restore point.`),
+          h(
+            "div",
+            { class: "actions end" },
+            cancel(close),
+            h("button", { class: "btn", onclick: () => close("push") }, "Replace anyway"),
+            h("button", { class: "btn primary", onclick: () => close("update") }, icon("download", 16), "Update first"),
+          ),
+        ),
+      null,
+    );
+  return modal<"push" | "update" | null>(
+    (close) =>
+      h(
+        "div",
+        { class: "card wide" },
+        h("h2", {}, `Replace ${o.branch} on the server?`),
+        h("p", {}, `The server gets your ${plural(o.ahead, "commit")}. ${v.leftOut.length ? `${v.shared.length} of the ${v.shared.length + v.leftOut.length} it has now are` : v.shared.length === 1 ? "The one it has now is" : `All ${v.shared.length} it has now are`} among them, rebased.`),
+        h("p", { class: "muted small" }, changed ? `On the server now. ${changed} ${changed === 1 ? "has" : "have"} different contents in your version:` : "On the server now:"),
+        commitLines([...v.shared].sort((a, b) => Number(b.changed) - Number(a.changed))),
+        leftOutLines(v, "Not in your version anymore, because you took them out or combined them with another commit:"),
+        h(
+          "ul",
+          { class: "facts small" },
+          h("li", {}, "The server's version stays on this computer as a restore point."),
+          h("li", {}, "Anyone else on this branch has to update to your version. Their hub offers it to them."),
+          h("li", {}, "If someone pushes before you confirm, nothing is replaced."),
+        ),
+        h("div", { class: "actions end" }, cancel(close), h("button", { class: "btn danger", onclick: () => close("push") }, icon("upload", 16), "Push and replace")),
+      ),
+    null,
+  );
+}
+
 /// The header's Update: first the commits the server has on this branch (a teammate's, or yours
 /// from another computer), then the new changes on the base branch.
 async function update() {
   const o = g.overview;
-  if (o && o.serverOnly > 0 && !o.interrupted) {
-    const n = o.serverOnly;
+  const v = o && !o.interrupted ? o.version : null;
+  const newVersion = v?.newer === "server";
+  if (o && (v ? newVersion || v.serverOnly.length > 0 : o.serverOnly > 0) && !o.interrupted) {
+    if (v && newVersion && !(await askForNewVersion(o, v))) return;
+    const n = v ? v.serverOnly.length : o.serverOnly;
     const done = await run("restore", async () => {
-      await api.gitGetServerCommits();
+      await api.gitGetServerCommits(v?.server);
       return true;
     });
     if (!done) return;
     g.history = null;
-    toast(`Got ${plural(n, "commit")} from the server. Your own commits are on top of ${n === 1 ? "it" : "them"}.`);
+    const them = n === 1 ? "it" : "them";
+    toast(newVersion ? `You have the new version of ${o.branch}.` : v ? `Got ${plural(n, "commit")} from the server and put ${them} on top of yours.` : `Got ${plural(n, "commit")} from the server. Your own commits are on top of ${them}.`);
+    // The branch was rebased here: it goes to the server before anything else comes in.
+    if (v && !newVersion) return;
     const now = g.overview;
     if (!now?.incoming || (now.strategy !== "rebase" && !now.fastForward)) return;
   }
@@ -3150,6 +3271,19 @@ async function commit() {
 
 async function push() {
   const o = g.overview!;
+  const v = o.interrupted ? null : o.version;
+  if (v?.newer === "here") {
+    const go = await askToReplace(o, v);
+    if (go === "update") return update();
+    if (go !== "push") return;
+    const r = await run("push", () => api.gitPush(v.server));
+    if (r) {
+      g.history = null;
+      loadLocks();
+      toast(`Replaced ${o.branch} on the server with your version.`);
+    }
+    return;
+  }
   if (o.incoming && o.onServer) {
     const go = await modal<string | null>(
       (close) =>

@@ -2120,3 +2120,32 @@ img.face {
 .commit-lock-note svg {
   flex: none;
 }
+
+/* ---------- A branch rebased outside this page ---------- */
+
+/* The commits a replace or an update is about, one line each. */
+.version-commits {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0;
+  max-height: 190px;
+  overflow-y: auto;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--sunken);
+}
+.version-commits li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+}
+.version-changed {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--warn-pill);
+  color: var(--warn-pill-text);
+  font-size: 11.5px;
+}

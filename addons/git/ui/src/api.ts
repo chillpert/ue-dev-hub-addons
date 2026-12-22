@@ -39,10 +39,31 @@ export interface GitOverview {
   replacesOnServer: boolean;
   /// Commits on the server's copy of the branch that aren't here and aren't yours from before a change.
   serverOnly: number;
+  /** Set when the branch was rebased outside this page, here or on the server, and the other side
+   * still has the version from before. */
+  version: BranchVersion | null;
   /** Commits of this branch that are on the base branch already as copies, with other hashes. */
   landed: number;
   /** An older commit is checked out instead of a branch. `branch` is then the one to go back to. */
   detached: { hash: string; full: string; subject: string; backTo: string | null } | null;
+}
+
+/** How the branch here and on the server relate when one is a rebased version of the other. Lists are newest first. */
+export interface BranchVersion {
+  newer: "here" | "server";
+  /** Who made the newer version. Empty when that isn't known. */
+  by: string;
+  byYou: boolean;
+  /** Commits both have. `changed`: their contents differ between the two. */
+  shared: (Commit & { changed: boolean })[];
+  /** Commits only the server has. */
+  serverOnly: Commit[];
+  /** Never pushed. Only when the server's version is newer. */
+  hereOnly: Commit[];
+  /** Taken out of the newer version, or squashed there. */
+  leftOut: Commit[];
+  /** The server's commit this is about. */
+  server: string;
 }
 
 /** What pushing up to a commit would do, asked of the server first. */
@@ -260,7 +281,8 @@ export const api = {
   gitDiscard: (path: string) => step<void>("Discarding changes", "discard", { path }),
   /** `paths` is what the page shows as ticked, with both names of a rename. The helper commits nothing if Git's list differs. */
   gitCommit: (summary: string, body: string, paths: string[]) => step<string>("Committing", "commit", { summary, body, paths }),
-  gitPush: () => step<{ commits: number; published: boolean }>("Pushing", "push"),
+  /** `replace`: the server's commit that this replaces, for a branch that was rebased here. */
+  gitPush: (replace?: string) => step<{ commits: number; published: boolean }>("Pushing", "push", { replace }),
   /** Asks the server (a fetch) what pushing up to `hash` would do. Changes nothing there. */
   gitPushPlan: (hash: string) => read<PushPlan>("pushPlan", { hash }),
   gitPushUpTo: (hash: string, expect: string | null) => step<{ commits: number; published: boolean }>("Pushing", "pushUpTo", { hash, expect }),
@@ -285,7 +307,8 @@ export const api = {
   gitDropCommits: (hashes: string[]) => step<string>("Removing commits", "dropCommits", { hashes }),
   gitUndoCommits: (hash: string) => step<string>("Undoing commits", "undoCommits", { hash }),
   gitRestore: (id: string) => step<void>("Going back to a restore point", "restore", { id }),
-  gitGetServerCommits: () => step<string>("Getting the commits from the server", "getServerCommits", {}),
+  /** `expect`: the server's commit the person was shown, when they were asked first. */
+  gitGetServerCommits: (expect?: string) => step<string>("Getting the commits from the server", "getServerCommits", { expect }),
   gitResolveInterrupted: (goBack: boolean) => step<void>("Finishing an interrupted change", "resolveInterrupted", { goBack }),
   gitRestorePoints: () => read<RestorePoint[]>("restorePoints"),
   gitCommitDetails: (hash: string) => read<CommitDetails>("commitDetails", { hash }),

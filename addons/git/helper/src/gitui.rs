@@ -158,6 +158,9 @@ pub struct Overview {
     /// Commits on the server's copy of the branch that aren't here and aren't yours from before
     /// a change: a teammate's, or pushed from another computer. Push and Update wait for them.
     pub server_only: usize,
+    /// Set when the branch was rebased outside this page, here or on the server, and the other
+    /// side still has the version from before.
+    pub version: Option<git::OtherVersion>,
     /// Commits of this branch that are on the base branch already as copies.
     pub landed: usize,
     /// An older commit is checked out instead of a branch.
@@ -531,6 +534,7 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
                     interrupted: crate::rewrite::interrupted(project),
                     replaces_on_server: false,
                     server_only: 0,
+                    version: None,
                     landed: 0,
                     detached: d,
                 });
@@ -580,8 +584,9 @@ pub fn overview(project: &Project) -> Result<Overview, String> {
             strategy: project.config.git.update.clone(),
             push_policy: project.config.git.push.clone(),
             interrupted: interrupted.join().unwrap_or(None),
-            replaces_on_server: matches!(server, Some((gone, 0)) if gone > 0),
-            server_only: server.map(|(_, foreign)| foreign).unwrap_or(0),
+            replaces_on_server: matches!(server, Some((gone, 0, _)) if gone > 0),
+            server_only: server.as_ref().map(|s| s.1).unwrap_or(0),
+            version: server.and_then(|s| s.2),
             landed: landed.join().unwrap_or(0),
             detached: None,
             branch,
@@ -898,7 +903,14 @@ pub struct PushResult {
 }
 
 pub fn push(log: &Log, project: &Project) -> Result<PushResult, String> {
-    push_rev(log, project, "HEAD", None)
+    push_rev(log, project, "HEAD", None, false)
+}
+
+/// Pushes a branch that was rebased here over the version from before it, which the server still
+/// has at `expect`: the person has seen what that replaces. The server's version is kept as a
+/// restore point.
+pub fn push_and_replace(log: &Log, project: &Project, expect: &str) -> Result<PushResult, String> {
+    push_rev(log, project, "HEAD", Some(expect), true)
 }
 
 /// What pushing up to a commit would do, asked of the server first, so the page can say so
@@ -983,10 +995,10 @@ pub fn push_plan(log: &Log, project: &Project, hash: &str) -> Result<PushPlan, S
 pub fn push_up_to(log: &Log, project: &Project, hash: &str, expect: Option<&str>) -> Result<PushResult, String> {
     push_checks(project)?;
     let rev = branch_commit(project, hash)?;
-    push_rev(log, project, &rev, expect)
+    push_rev(log, project, &rev, expect, false)
 }
 
-fn push_rev(log: &Log, project: &Project, rev: &str, expect: Option<&str>) -> Result<PushResult, String> {
+fn push_rev(log: &Log, project: &Project, rev: &str, expect: Option<&str>, replace: bool) -> Result<PushResult, String> {
     let branch = push_checks(project)?;
     let refspec = format!("{rev}:refs/heads/{branch}");
     let remote = remote_ref(&branch);
@@ -1033,6 +1045,24 @@ fn push_rev(log: &Log, project: &Project, rev: &str, expect: Option<&str>) -> Re
         // from before an update or a change to the history.
         let lease = format!("--force-with-lease=refs/heads/{branch}:{server}");
         run_streamed(log, project, &["push", "--progress", &lease, "origin", &refspec], "Couldn't push. Your branch on the server changed meanwhile, or the connection dropped. Press Check, then try again.")?;
+    } else if let Some(v) = git::other_version(project, &branch, &server).filter(git::OtherVersion::newer_here) {
+        if !replace {
+            let n = v.server_only.len();
+            return Err(if n == 0 {
+                format!("You rebased '{branch}', and the server still has the version from before. Use \"Push and replace\" at the top of the Git page.")
+            } else {
+                format!("You rebased '{branch}', and the server has {n} commit(s) your version doesn't. Update first (the button at the top of the page), then push.")
+            });
+        }
+        // Kept here first, so what the server had can always be brought back.
+        let point = crate::rewrite::save_server_point(log, project, &branch, &server)?;
+        let lease = format!("--force-with-lease=refs/heads/{branch}:{server}");
+        let pushed = run_streamed(log, project, &["push", "--progress", &lease, "origin", &refspec], "Couldn't push. Your branch on the server changed meanwhile, or the connection dropped. Press Refresh, then try again.");
+        if let Err(e) = pushed {
+            // A restore point marks its commits as yours, and these may not be.
+            crate::rewrite::forget_point(log, project, &point);
+            return Err(e);
+        }
     } else {
         return Err(format!(
             "Your branch '{branch}' on the server has {server_only} commit(s) that aren't on this computer, probably pushed from another computer or by a teammate. Pushing would overwrite them, so it's blocked. Update first (the button at the top of the page), then push."
@@ -1100,7 +1130,7 @@ pub fn pull(log: &Log, project: &Project, push: bool) -> Result<git::UpdateResul
             // Nothing new came in after that, so the update didn't push; push what's left.
             let left = count_revs(project, &["HEAD".into(), format!("^{target}")])?;
             if push && left > 0 && r["pushed"] != true && on_server(log, project, &branch)? {
-                push_rev(log, project, "HEAD", None)?;
+                push_rev(log, project, "HEAD", None, false)?;
                 r["pushed"] = true.into();
             }
             return Ok(r);

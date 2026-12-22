@@ -22,6 +22,8 @@ const S = {
   nextId: 9_000_000,
   /// Commits not pushed yet, so Push has something to do.
   ahead: 3,
+  /// The rebased branch was pushed or fetched, see `version`.
+  settled: false,
 };
 
 // What the helper's steps log, as the hub passes it on through `hub.onLog`.
@@ -105,9 +107,29 @@ function view(l: Lock) {
   return { ...l, mine: l.owner === ME };
 }
 
+// ?rebased=here or ?rebased=server: who has the newer version. &extra: the other side has a commit
+// of its own.
+function version() {
+  const newer = new URLSearchParams(location.search).get("rebased");
+  if (!newer || S.settled) return null;
+  const c = (hash: string, subject: string, author: string, changed = false) => ({ hash, subject, author, email: "", when: "2 days ago", changed });
+  const extra = location.search.includes("extra") ? [c("7777777", "Tweak stone color on the bow", "Sam")] : [];
+  const fresh = [c("5555555", "Count player death only once in analytics", "Sam"), c("6666666", "Port player death sequence to C++", "Sam")];
+  return {
+    newer,
+    by: newer === "here" ? "Me" : "Sam",
+    byYou: newer === "here",
+    shared: [c("1111111", "Curve splines and use movement prediction", "Sam"), c("2222222", "Implement preliminary effect node system", "Me", true), c("3333333", "Improve point thrower", "Sam")],
+    serverOnly: newer === "here" ? extra : fresh,
+    hereOnly: newer === "here" ? [] : extra,
+    leftOut: [],
+    server: "abc123",
+  };
+}
+
 function overview() {
   // ?base: on the base branch of a project that updates by merging, with new commits to get.
-  const base = location.search.includes("base");
+  const base = new URLSearchParams(location.search).has("base");
   return {
     root: "C:/Users/you/Repos/Marmortal",
     branch: base ? "develop" : "feat/bp-migration",
@@ -116,7 +138,7 @@ function overview() {
     branches: ["develop", "feat/bp-migration"],
     onServer: true,
     ahead: base ? 0 : S.ahead,
-    incoming: base ? 5 : 0,
+    incoming: base ? 5 : version() ? 7 : 0,
     fastForward: base,
     files: base ? [] : changed,
     repoBusy: null,
@@ -127,6 +149,7 @@ function overview() {
     replacesOnServer: false,
     // ?theirs: a teammate pushed to this branch.
     serverOnly: location.search.includes("theirs") ? 2 : 0,
+    version: version(),
     landed: 0,
     detached: null,
   };
@@ -180,7 +203,12 @@ async function call(method: string, p: any): Promise<any> {
       return { me: ME, admin: S.admin };
     case "branchChanges":
       return { committed: [], uncommitted: changed.map((c) => c.path) };
+    case "getServerCommits":
+      await wait(600);
+      S.settled = true;
+      return "point";
     case "push":
+      if (p.replace) S.settled = true;
       return fakePush();
     case "lock":
       return lock(p.paths);
