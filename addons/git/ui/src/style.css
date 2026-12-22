@@ -5,7 +5,12 @@
   gap: 16px;
   padding-bottom: 24px;
 }
-/* On a big enough window the panes fill it and scroll inside; smaller windows scroll the page. */
+/* On a big enough window the panes fill it and scroll inside; smaller windows scroll the page.
+   There the panes keep their own height: squeezed into the window, the stacked ones would leave
+   the file list no room between its header and the commit box. */
+.main.git-main .git-split {
+  flex-shrink: 0;
+}
 @media (min-width: 900px) and (min-height: 620px) {
   .main.git-main {
     overflow: hidden;
