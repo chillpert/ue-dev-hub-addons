@@ -1,6 +1,6 @@
 [package]
 name = "ue-dev-hub-git"
-version = "1.6.4"
+version = "1.6.5"
 description = "The Git addon's helper for UE Dev Hub"
 edition = "2024"
 license = "MIT"
