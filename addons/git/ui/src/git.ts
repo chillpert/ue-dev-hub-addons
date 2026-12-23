@@ -75,7 +75,8 @@ const g = {
   log: [] as string[],
   /// The last step's error, with its details, until the next step starts.
   failed: null as string | null,
-  /// The overview shown is the one saved last time, not read yet.
+  /// The overview shown is an old one, saved last time or from before a step: the new one is
+  /// being read.
   stale: false,
   /// Changes with every project, so answers for a previous project are dropped.
   token: 0,
@@ -744,6 +745,8 @@ async function run<T>(what: string, f: () => Promise<T>): Promise<T | undefined>
     return undefined;
   } finally {
     g.working = null;
+    // The numbers on screen are from before the step until this has read them again.
+    g.stale = true;
     await loadGit();
   }
 }
@@ -759,7 +762,7 @@ const staged = () => g.overview?.files.filter((f) => f.staged && f.kind !== "C")
 const unreadable = (path: string) => path.includes(String.fromCharCode(0xfffd));
 /// Files that can't be ticked or discarded from here.
 const untickable = (f: FileChange) => f.kind === "C" || unreadable(f.path);
-/// While the page shows what was saved last time, nothing acts on it.
+/// While the page shows an old overview, nothing acts on it.
 const blocked = () => !!g.overview?.repoBusy || !!g.working || busy() || g.stale;
 /// Unreal Editor holds the project's files open: what changes files on disk waits. Staging,
 /// committing, pushing and looking around still work.
